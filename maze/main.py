@@ -19,7 +19,7 @@ FLOOR_C = (30, 34, 48)
 PLAYER_C = (90, 200, 255)
 CHASER_C = (255, 90, 90)
 PATROL_C = (255, 160, 60)  # 순찰형 추격자(아직 플레이어를 못 찾았을 때)
-AMBUSH_C = (190, 110, 255)  # 길목 차단형 추격자
+GUARD_C = (190, 110, 255)  # 문지기형 추격자(제자리를 지키는 중)
 EXIT_C = (90, 230, 130)
 PATH_C = (255, 180, 80)
 TEXT_C = (235, 238, 245)
@@ -37,8 +37,9 @@ FIRE_COOLDOWN = 0.4  # 발사 후 다음 발사까지(초)
 PATROL_DETECT = 8    # 순찰형 추격자가 플레이어를 발견하는 거리(걸어서 칸 수)
 PATROL_LOSE = 14     # 쫓다가 이 거리보다 멀어지면 놓치고 순찰로 돌아감
 PATROL_LEN = (8, 14)  # 순찰 구간 길이(두 지점 사이 걸어서 칸 수)
-AMBUSH_AHEAD = 8     # 길목 차단형이 플레이어의 출구 쪽으로 몇 칸 앞을 노리는지
-ROLE_ORDER = ("hunter", "patrol", "ambush", "patrol")  # 추격자가 여럿일 때 앞에서부터 맡는 역할
+GUARD_DETECT = 6     # 문지기형이 자리를 박차고 쫓아오는 거리(걸어서 칸 수)
+GUARD_LOSE = 12      # 쫓다가 이 거리보다 멀어지면 포기하고 자기 자리로 돌아감
+ROLE_ORDER = ("hunter", "patrol", "guard", "patrol")  # 추격자가 여럿일 때 앞에서부터 맡는 역할
 REF_PLAYER_STEP = 0.11  # 추격자 속도표를 만들 때 기준으로 삼은 플레이어 속도 (아래 stage_params 참고)
 
 # 보통 사람 기준: 판을 보고 정하느라 1.5초 뒤에 움직이기 시작하고, 플레이어 최대 속도보다 조금 느리게(칸당 0.15초) 간다.
@@ -60,7 +61,7 @@ MANUAL_PAGES = [
     ("추격자 유형", [
         ("red", "사냥꾼 (빨강)", "항상 플레이어의 위치를 알고, 벽을 돌아 최단 경로로 쫓아옵니다."),
         ("orange", "순찰형 (주황)", "정해진 구간을 오가다가 %d칸 안으로 들어오면 쫓아옵니다(쫓는 동안은 빨강). %d칸 넘게 벌어지면 포기하고 순찰로 돌아갑니다." % (PATROL_DETECT, PATROL_LOSE)),
-        ("purple", "길목 차단형 (보라)", "플레이어가 가려는 출구 쪽 앞길을 노려 먼저 가서 막습니다. 가까워지면 직접 쫓아옵니다."),
+        ("purple", "문지기형 (보라)", "제자리에서 길목을 지키며 움직이지 않다가, %d칸 안으로 들어오면 쫓아옵니다(쫓는 동안은 빨강). %d칸 넘게 벌어지면 포기하고 자기 자리로 돌아갑니다." % (GUARD_DETECT, GUARD_LOSE)),
         ("none", "등장 수", "1~2단계 1명, 3~5단계 2명, 6~8단계 3명, 9단계부터 4명. 닿으면 게임 오버이고, 주황색 선으로 추격 경로를 보여 줍니다."),
     ]),
     ("아이템", [
@@ -148,7 +149,8 @@ class Mover:
         self.role = "hunter"   # hunter: 항상 플레이어 위치를 알고 쫓음 / patrol: 구간을 순찰하다가 가까워지면 쫓음
         self.waypoints = None  # 순찰형: 순찰하는 두 지점
         self.widx = 1          # 순찰형: 지금 향하는 지점 번호
-        self.chasing = False   # 순찰형: 플레이어를 쫓는 중인지
+        self.chasing = False   # 순찰형·문지기형: 플레이어를 쫓는 중인지
+        self.post = None       # 문지기형: 지키는 자리
 
     def move_to(self, pos):
         self.prev, self.pos, self.t = self.pos, pos, 0.0
@@ -209,7 +211,7 @@ class Game:
             picks = fallback or sorted(off_route, key=lambda p: -slack[p])[:n_chasers]
         self.player = Mover(start)
         self.chasers = [Mover(p) for p in picks]
-        for i, c in enumerate(self.chasers):  # 역할 배정: 사냥꾼, 순찰형, 길목 차단형, 순찰형
+        for i, c in enumerate(self.chasers):  # 역할 배정: 사냥꾼, 순찰형, 문지기형, 순찰형
             self.assign_role(c, ROLE_ORDER[i % len(ROLE_ORDER)])
         route_tiles = set(route)
         blocked = set(picks) | {start, self.exit}
@@ -332,8 +334,10 @@ class Game:
     def assign_role(self, c, role):
         if role == "patrol":
             self.make_patrol(c)
-        elif role == "ambush":
-            c.role = "ambush"
+        elif role == "guard":
+            c.role = "guard"
+            c.post = c.pos       # 지키는 자리
+            c.chasing = False
 
     def make_patrol(self, c):
         """c를 순찰형으로 만든다: 지금 있는 곳과, 걸어서 8~14칸 떨어진 곳 사이를 오간다."""
@@ -358,14 +362,15 @@ class Game:
         if c.role == "hunter":
             return path[1] if path and len(path) > 1 else None
         d = len(path) - 1 if path else 1 << 30
-        if c.role == "ambush":  # 플레이어가 가려는 출구 쪽 앞길을 막으러 감 (가까워지면 그냥 추격)
-            if d > 4:
-                ahead = astar(self.grid, self.player.pos, self.exit)
-                target = ahead[min(len(ahead) - 1, AMBUSH_AHEAD)]
-                back = astar(self.grid, c.pos, target)
-                if back and len(back) > 1:
-                    return back[1]
-            return path[1] if path and len(path) > 1 else None
+        if c.role == "guard":  # 자리를 지키다가 가까이 오면 쫓고, 멀어지면 포기하고 돌아감
+            if not c.chasing and d <= GUARD_DETECT:
+                c.chasing = True
+            elif c.chasing and d > GUARD_LOSE:
+                c.chasing = False
+            if c.chasing:
+                return path[1] if path and len(path) > 1 else None
+            back = astar(self.grid, c.pos, c.post)
+            return back[1] if back and len(back) > 1 else None
         if not c.chasing and d <= PATROL_DETECT:
             c.chasing = True
         elif c.chasing and d > PATROL_LOSE:
@@ -499,7 +504,7 @@ class View:
 
         r = ts * 0.36
         for c in g.chasers:
-            col = AMBUSH_C if c.role == "ambush" else PATROL_C if c.role == "patrol" and not c.chasing else CHASER_C
+            col = GUARD_C if c.role == "guard" and not c.chasing else PATROL_C if c.role == "patrol" and not c.chasing else CHASER_C
             pygame.draw.circle(s, col, center(c.draw_pos()), r)
         pc = center(g.player.draw_pos())
         pygame.draw.circle(s, PLAYER_C, pc, r)
@@ -577,7 +582,7 @@ class View:
         if kind == "player":
             pygame.draw.circle(s, PLAYER_C, c, 14)
         elif kind in ("red", "orange", "purple"):
-            pygame.draw.circle(s, {"red": CHASER_C, "orange": PATROL_C, "purple": AMBUSH_C}[kind], c, 14)
+            pygame.draw.circle(s, {"red": CHASER_C, "orange": PATROL_C, "purple": GUARD_C}[kind], c, 14)
         elif kind == "exit":
             pygame.draw.rect(s, EXIT_C, (c[0] - 13, c[1] - 13, 26, 26), border_radius=4)
         elif kind == "arrow":

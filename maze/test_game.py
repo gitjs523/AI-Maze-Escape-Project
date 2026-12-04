@@ -6,7 +6,7 @@ import sys
 os.environ["SDL_VIDEODRIVER"] = "dummy"
 sys.path.insert(0, os.path.dirname(__file__))
 from main import (Game, stage_params, PLAYER_STEP, GRACE, InputBuffer, KEY_DIRS, FINAL_STAGE, REF_PLAYER_STEP,
-                  HUMAN_STEP, HUMAN_DELAY, slack_window, Item, item_kinds, RESPAWN_TIME, Mover, ARROW_PER_ITEM, ARROW_MAX, FIRE_COOLDOWN, PATROL_DETECT, PATROL_LOSE, PATROL_LEN, AMBUSH_AHEAD, ROLE_ORDER)
+                  HUMAN_STEP, HUMAN_DELAY, slack_window, Item, item_kinds, RESPAWN_TIME, Mover, ARROW_PER_ITEM, ARROW_MAX, FIRE_COOLDOWN, PATROL_DETECT, PATROL_LOSE, PATROL_LEN, GUARD_DETECT, GUARD_LOSE, ROLE_ORDER)
 import pygame
 from logic import place_items, distances_from, bfs_distances, route_nodes, astar, safe_path_exists, shortest_routes_safe, route_slack, chaser_slack_map, generate_maze, farthest_floor
 
@@ -416,21 +416,30 @@ def test_chaser_count_and_roles_by_stage():
                 assert c.waypoints and PATROL_LEN[0] <= bfs_distances(g.grid, c.waypoints[0])[c.waypoints[1]] <= PATROL_LEN[1]
 
 
-def test_ambusher_heads_for_the_tile_ahead_of_the_player():
+def test_guard_stays_put_chases_when_near_and_returns_when_far():
     g = big_open_game(7)
-    a = [c for c in g.chasers if c.role == "ambush"][0]
-    ahead = astar(g.grid, g.player.pos, g.exit)
-    target = ahead[AMBUSH_AHEAD]
-    # 플레이어와 충분히 떨어진 상태에서는 목표 칸(앞쪽)으로 한 칸 가까워진다
-    if len(astar(g.grid, a.pos, g.player.pos)) - 1 > 4 and a.pos != target:
-        before = bfs_distances(g.grid, a.pos)[target]
-        nxt = g.chaser_next_tile(a)
-        assert nxt is not None and bfs_distances(g.grid, nxt)[target] == before - 1
-    # 가까워지면 그냥 플레이어를 직접 쫓는다
-    near = [q for q, d in bfs_distances(g.grid, a.pos).items() if d == 2][0]
+    a = [c for c in g.chasers if c.role == "guard"][0]
+    g.chasers = [a]
+    assert a.post == a.pos and not a.chasing
+    dist = bfs_distances(g.grid, a.pos)
+    far = max(dist.items(), key=lambda kv: kv[1])[0]
+    g.player.pos = g.player.prev = far
+    assert dist[far] > GUARD_LOSE
+    assert g.chaser_next_tile(a) is None and not a.chasing         # 멀면 제자리
+    near = [q for q, d in dist.items() if 3 <= d <= GUARD_DETECT][0]
     g.player.pos = g.player.prev = near
-    direct = astar(g.grid, a.pos, near)[1]
-    assert g.chaser_next_tile(a) == direct
+    assert g.chaser_next_tile(a) == astar(g.grid, a.pos, near)[1] and a.chasing   # 가까우면 쫓음
+    a.pos = a.prev = [q for q, d in dist.items() if d == 4][0]                    # 자리에서 떨어진 상태에서
+    g.player.pos = g.player.prev = far                                           # 멀어지면 포기
+    nxt = g.chaser_next_tile(a)
+    assert not a.chasing and nxt == astar(g.grid, a.pos, a.post)[1]               # 자리로 돌아감
+
+
+def test_respawned_guard_guards_its_new_spot():
+    g = big_open_game(7)
+    g.spawn_chaser("guard")
+    c = g.chasers[-1]
+    assert c.role == "guard" and c.post == c.pos
 
 
 def test_patroller_stays_on_its_route_while_player_is_far():
