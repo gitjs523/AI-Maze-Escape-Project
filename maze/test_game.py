@@ -7,9 +7,9 @@ import sys
 os.environ["SDL_VIDEODRIVER"] = "dummy"
 sys.path.insert(0, os.path.dirname(__file__))
 from main import (Game, stage_params, PLAYER_STEP, GRACE, InputBuffer, KEY_DIRS, FINAL_STAGE, REF_PLAYER_STEP,
-                  HUMAN_STEP, HUMAN_DELAY, slack_window, Item, item_kinds, RESPAWN_TIME, Mover, ARROW_PER_ITEM, ARROW_MAX, FIRE_COOLDOWN, PATROL_DETECT, PATROL_LOSE, PATROL_LEN, GUARD_DETECT, GUARD_LOSE, ROLE_ORDER, is_night, flash_radius, record_line, SHIELD_GRACE, SHIELD_FROM)
+                  HUMAN_STEP, HUMAN_DELAY, slack_window, Item, item_kinds, RESPAWN_TIME, Mover, ARROW_PER_ITEM, ARROW_MAX, FIRE_COOLDOWN, PATROL_DETECT, PATROL_LOSE, PATROL_LEN, GUARD_DETECT, GUARD_LOSE, ROLE_ORDER, is_night, flash_radius, record_line, SHIELD_GRACE, SHIELD_FROM, stage_keys, KEY_FROM)
 import pygame
-from logic import place_items, distances_from, bfs_distances, route_nodes, astar, safe_path_exists, shortest_routes_safe, route_slack, chaser_slack_map, generate_maze, farthest_floor
+from logic import is_floor, place_items, distances_from, bfs_distances, route_nodes, astar, safe_path_exists, shortest_routes_safe, route_slack, chaser_slack_map, generate_maze, farthest_floor
 
 
 def run(game, policy, limit=120.0, dt=1 / 60):
@@ -67,12 +67,14 @@ def test_runner_reaches_exit_or_is_caught_and_stage_advances():
 
 
 def slack_of(g):
+    """추격자 배치가 보장한 경로(시작 → 열쇠 protect_keys개 → 출구)에서의 여유(초)."""
     return route_slack(g.grid, (1, 1), g.exit, [c.pos for c in g.chasers],
-                       HUMAN_STEP, g.chaser_step, GRACE, HUMAN_DELAY)
+                       HUMAN_STEP, g.chaser_step, GRACE, HUMAN_DELAY, via=g.key_order[:g.protect_keys])
 
 
 def test_every_stage_is_fair_for_a_normal_human():
-    """1~10단계 모두: 1.5초 뒤 출발, 칸당 0.14초로 최단 경로로 가는 사람이 잡히지 않는다(여유 >= 단계별 하한)."""
+    """1~10단계 모두: 1.5초 뒤 출발, 칸당 0.15초로 가는 사람이 '보장된 경로'에서 잡히지 않는다(여유 >= 단계별 하한).
+    열쇠가 없거나 1개인 단계(1~6단계)는 열쇠를 모두 거치는 전체 경로가 보장되어야 한다."""
     too_tight = 0
     total = 0
     for stage in range(1, 11):
@@ -82,6 +84,8 @@ def test_every_stage_is_fair_for_a_normal_human():
             g.stage = stage
             g.start_stage()
             total += 1
+            if stage <= 6:
+                assert g.protect_keys == g.key_total, (stage, seed)   # 열쇠 0~1개: 전체 경로 보장
             if slack_of(g) < lo - 1e-9:
                 too_tight += 1
     print(f"  (사람 기준으로 빠듯한 판 {too_tight}/{total})")
@@ -245,6 +249,7 @@ def test_final_stage_ends_game_and_counts_total_time():
     g.start_stage()
     # 출구 바로 옆에 두고 한 칸 이동시켜 클리어
     g.chasers = []
+    g.keys_got = g.key_total          # 열쇠는 다 모은 상태로 (출구가 열려 있어야 클리어)
     path = astar(g.grid, g.player.pos, g.exit)
     g.player.pos = g.player.prev = path[-2]
     g.elapsed = 12.5
@@ -253,6 +258,7 @@ def test_final_stage_ends_game_and_counts_total_time():
     g.next_stage()
     assert g.stage == FINAL_STAGE
     g.chasers = []
+    g.keys_got = g.key_total
     path = astar(g.grid, g.player.pos, g.exit)
     g.player.pos = g.player.prev = path[-2]
     g.elapsed = 20.0
@@ -270,13 +276,17 @@ def test_items_are_placed_on_valid_off_route_tiles():
             g.stage = stage
             g.start_stage()
             kinds = item_kinds(stage)
-            assert sorted(i.kind for i in g.items) == sorted(kinds), (stage, seed)
-            route = set(route_nodes(g.grid, (1, 1), g.exit))
+            assert sorted(i.kind for i in g.items) == sorted(kinds + ["key"] * stage_keys(stage)), (stage, seed)
+            from logic import chain_route
+            route = set(chain_route(g.grid, [(1, 1), *g.key_order, g.exit]))   # 열쇠를 거치는 전체 경로
             off = distances_from(g.grid, route)
             taken = [(1, 1), g.exit] + [c.pos for c in g.chasers]
             for it in g.items:
                 assert g.grid[it.pos[1]][it.pos[0]] == 0          # 길 위
-                assert it.pos not in taken and it.pos not in route  # 시작·출구·추격자·최단 경로와 안 겹침
+                assert it.pos not in taken                          # 시작·출구·추격자와 안 겹침
+                if it.kind == "key":
+                    continue                                        # 열쇠는 일부러 먼 곳에 두므로 경로 조건은 따로 본다
+                assert it.pos not in route                          # 열쇠를 거치는 경로와 안 겹침
                 assert off[it.pos] >= 1                             # 돌아가야 먹을 수 있음
             assert len({i.pos for i in g.items}) == len(g.items)    # 서로 겹치지 않음
 
@@ -343,6 +353,49 @@ def test_shield_is_never_stacked():
     assert g.resolve_collisions() is False
     g.shield_left = 0.0
     assert g.resolve_collisions() is True
+
+
+def test_key_counts_by_stage_and_items_are_placed():
+    assert [stage_keys(n) for n in range(1, 11)] == [0, 0, 1, 1, 1, 1, 2, 2, 2, 2] and KEY_FROM == 3
+    for stage in (2, 3, 6, 7, 10):
+        for seed in range(6):
+            g = Game(random.Random(seed))
+            g.stage = stage
+            g.start_stage()
+            keys = [i.pos for i in g.items if i.kind == "key"]
+            assert len(keys) == stage_keys(stage) == g.key_total and g.keys_got == 0, (stage, seed)
+            assert len(set(keys)) == len(keys) and all(is_floor(g.grid, k) and k != g.exit and k != (1, 1) for k in keys)
+            assert g.exit_open() == (stage_keys(stage) == 0)
+
+
+def test_exit_is_locked_until_all_keys_are_collected():
+    g = make_corridor_game()                   # (1,1)→오른쪽 (4,1)→아래 (4,3)=출구
+    g.items = [Item("key", (3, 1))]
+    g.key_total, g.keys_got = 1, 0
+    g.chasers = []
+    path = [RIGHT, RIGHT, RIGHT, DOWN, DOWN]
+    seen_locked_exit = False
+    for i, d in enumerate(path):
+        g.player_timer = 0.0
+        g.update(0.01, d)
+        if i == 1:
+            assert g.keys_got == 1 and g.exit_open() and g.items == []     # (3,1)에서 열쇠를 먹으면 열림
+    assert g.state in ("clear", "win") and g.player.pos == (4, 3)
+    h = make_corridor_game()                   # 열쇠 없이 출구에 서도 클리어되지 않는다
+    h.items = [Item("key", (3, 1))]
+    h.key_total, h.keys_got = 1, 0
+    h.chasers = []
+    h.player.pos = h.player.prev = (4, 2)
+    h.player_timer = 0.0
+    h.update(0.01, DOWN)
+    assert h.player.pos == (4, 3) and h.state == "play" and not h.exit_open()
+
+
+def test_chain_route_goes_through_waypoints_in_order():
+    from logic import chain_route
+    grid = [[1] * 7, [1, 0, 0, 0, 0, 0, 1], [1] * 7]
+    r = chain_route(grid, [(1, 1), (5, 1), (3, 1)])      # 오른쪽 끝 열쇠를 찍고 되돌아오는 경로
+    assert r[(1, 1)] == 0 and r[(5, 1)] == 4 and r[(3, 1)] == 2   # 두 번 지나는 칸은 먼저 지나는 시점
 
 
 def test_arrow_item_pickup_adds_ammo_with_cap():
@@ -705,7 +758,21 @@ def test_stage_params_grow_and_cap():
 
 
 if __name__ == "__main__":
+    # 사용: python -I maze/test_game.py            (전체)
+    #       python -I maze/test_game.py shield key  (이름에 shield 또는 key가 들어간 테스트만: 작업 중 빠른 확인용)
+    # 실패해도 멈추지 않고 끝까지 돌린 뒤 실패한 것을 모아 보여 준다 (한 번에 모든 문제를 보려고).
+    import traceback
+    only = sys.argv[1:]
+    failed = []
     for name, fn in list(globals().items()):
-        if name.startswith("test_"):
-            fn()
-            print("OK:", name)
+        if name.startswith("test_") and (not only or any(w in name for w in only)):
+            try:
+                fn()
+                print("OK:", name)
+            except Exception:
+                failed.append(name)
+                print("FAIL:", name)
+                traceback.print_exc()
+    names = [n for n in globals() if n.startswith("test_") and (not only or any(w in n for w in only))]
+    print("통과 %d개, 실패 %d개" % (len(names) - len(failed), len(failed)), ("-> " + ", ".join(failed)) if failed else "")
+    sys.exit(1 if failed else 0)

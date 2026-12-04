@@ -8,7 +8,7 @@ import pygame
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import records
-from logic import (astar, bfs_distances, chaser_slack_map, farthest_floor, generate_maze, is_floor,
+from logic import (chain_route, route_nodes, astar, bfs_distances, chaser_slack_map, farthest_floor, generate_maze, is_floor,
                    neighbors, place_items)
 
 WIN_W, WIN_H = 960, 720
@@ -24,7 +24,7 @@ GUARD_C = (190, 110, 255)  # 길목 차단형 추격자(길목을 막고 선 중
 EXIT_C = (90, 230, 130)
 PATH_C = (255, 180, 80)
 TEXT_C = (235, 238, 245)
-ITEM_C = {"arrow": (255, 220, 70), "shield": (90, 200, 255)}
+ITEM_C = {"arrow": (255, 220, 70), "shield": (90, 200, 255), "key": (200, 255, 90)}
 
 PLAYER_STEP = 0.13  # 플레이어가 한 칸 가는 시간(초). 시험 중: 이전 값 0.11(9.1칸/초) → 0.13(7.7칸/초)
 GRACE = 2.0         # 단계 시작 후 추격자가 출발하기까지 (초)
@@ -34,6 +34,9 @@ ARROW_SPEED = 18.0   # 화살이 날아가는 속도(칸/초)
 ARROW_PER_ITEM = 1   # 화살 아이템 하나를 먹으면 얻는 화살 수
 ARROW_MAX = 3        # 한 번에 들 수 있는 화살 수
 SHIELD_GRACE = 1.5   # 방패가 깨진 뒤 잡히지 않는 시간(초): 추격자가 같은 칸에 있어도 이 동안은 안전
+KEY_FROM = 3         # 이 단계부터 열쇠가 있다: 열쇠를 모두 모아야 출구가 열린다
+KEY_MIN_DIST = 6     # 열쇠는 시작점에서 걸어서 이만큼 이상 떨어진 곳에 놓인다
+KEY_SEP = 8          # 열쇠끼리는 걸어서 이만큼 이상 떨어져 있다
 SHIELD_FROM = 3      # 이 단계부터 방패 아이템이 나온다
 ARROW_HIT_RADIUS = 0.6  # 화살과 추격자의 화면상 거리가 이 값(칸) 이하이면 맞은 것
 FIRE_COOLDOWN = 0.4  # 발사 후 다음 발사까지(초)
@@ -84,6 +87,12 @@ MANUAL_PAGES = [
         ("shield", "방패", "%d단계부터 나옵니다. 먹으면 하늘색 고리가 생기고, 추격자에게 닿아도 한 번은 막아 줍니다. 깨진 뒤 %.1f초는 잡히지 않으니 그 사이에 도망치세요." % (SHIELD_FROM, SHIELD_GRACE)),
         ("none", "등장 위치", "화살은 2단계부터 1개, 4단계부터 2개. 길에서 조금 벗어난 곳에 있어서 먹으려면 돌아가야 합니다. 남은 아이템은 다음 단계로 가져가지 않습니다."),
     ]),
+    ("열쇠와 출구", [
+        ("key", "열쇠", "%d단계부터 미로 곳곳에 열쇠가 있습니다. 길에서 벗어난 곳까지 돌아다니며 모두 모아야 출구가 열립니다." % KEY_FROM),
+        ("exit", "잠긴 출구", "열쇠가 모자라면 출구에 서도 클리어되지 않습니다. 잠긴 출구는 어둡게 보이고, 모두 모으면 초록색으로 켜집니다."),
+        ("none", "열쇠 개수", "3~6단계 1개, 7단계부터 2개. 위쪽 정보줄에서 모은 개수를 볼 수 있습니다."),
+        ("none", "요령", "열쇠를 모으러 가는 길에도 추격자는 쫓아옵니다. 화살과 방패를 챙기고, 밤 단계에서는 보이지 않는 쪽을 조심하세요."),
+    ]),
     ("손전등 시야", [
         ("player", "낮과 밤", "홀수 단계는 낮, 짝수 단계는 밤입니다. 밤에는 미로는 보이지만, 플레이어 주변 밝은 원(손전등) 밖에 있는 추격자는 보이지 않습니다."),
         ("none", "손전등 반경", "2단계 %d칸에서 시작해 단계가 오를수록 좁아져 10단계에서는 %d칸입니다." % (flash_radius(2), flash_radius(10))),
@@ -133,6 +142,12 @@ def item_kinds(stage):
         return []
     kinds = ["arrow"] if stage < 4 else ["arrow", "arrow"]
     return kinds + ["shield"] if stage >= SHIELD_FROM else kinds
+
+
+def stage_keys(stage):
+    """단계별로 모아야 하는 열쇠 수: 3~6단계 1개, 7단계부터 2개 (1~2단계는 없음).
+    (열쇠 3개는 봇 시험에서 9단계 탈출률이 10%라 너무 어려워 뺐다.)"""
+    return 0 if stage < KEY_FROM else 1 if stage < 7 else 2
 
 
 def slack_window(stage):
@@ -215,32 +230,55 @@ class Game:
         cw, ch, n_chasers, self.chaser_step = stage_params(self.stage)
         lo, hi = slack_window(self.stage)
         start = (1, 1)
-        picks = []
-        fallback = None
-        for _ in range(60):  # 판 자체를 다시 만드는 횟수
+        picks, fallback = [], None
+        protect = 0
+        for attempt in range(60):  # 판 자체를 다시 만드는 횟수
             self.grid = generate_maze(cw, ch, self.rng)
+            self._reach = {}   # 이 미로에서 칸별 걸어서 거리 계산 결과 (pick_spread가 같은 계산을 반복하지 않게)
             self.exit = farthest_floor(self.grid, start)
-            slack, route = chaser_slack_map(self.grid, start, self.exit, HUMAN_STEP,
-                                            self.chaser_step, GRACE, HUMAN_DELAY)
-            off_route = [p for p in slack if p not in route]
-            spots = [p for p in off_route if lo <= slack[p] <= hi]
-            min_sep = max(10, int(0.7 * len(route) / n_chasers))  # 추격자끼리는 경로 길이를 n등분한 만큼 이상 떨어져 출발
-            picks = self.pick_spread(spots, n_chasers, min_sep)
+            key_tiles = self.pick_keys(start, self.exit, stage_keys(self.stage))
+            base_len = len(route_nodes(self.grid, start, self.exit))  # 열쇠로 길어진 경로가 아니라 출구까지의 기본 경로 기준
+            min_sep = max(10, int(0.7 * base_len / n_chasers))  # 추격자끼리는 경로 길이를 n등분한 만큼 이상 떨어져 출발
+            # 열쇠를 거치는 경로를 '될 수 있는 만큼 길게' 공평하게 만든다: 경로가 길수록 추격자가 먼저 가서 막을 수 있는 칸이
+            # 늘어 안전한 자리가 없어지므로, 안 되면 마지막 열쇠부터 하나씩 빼고 다시 시도한다 (남은 구간은 속도·화살·방패로 대응).
+            # 먼저 미로를 새로 뽑아 가며 '열쇠를 모두 거치는 경로' 전체를 보장하는 판을 찾고(열쇠가 많을수록 어려우니 시도 횟수를 줄임),
+            # 그래도 없으면 그때부터 보장 범위를 줄인다.
+            full_tries = 40 // max(1, len(key_tiles)) ** 2
+            lowest = len(key_tiles) if attempt < full_tries else 0
+            for protect in range(len(key_tiles), lowest - 1, -1):
+                slack, route = chaser_slack_map(self.grid, start, self.exit, HUMAN_STEP,
+                                                self.chaser_step, GRACE, HUMAN_DELAY, via=key_tiles[:protect])
+                off_route = [p for p in slack if p not in route]
+                spots = [p for p in off_route if lo <= slack[p] <= hi]
+                picks = self.pick_spread(spots, n_chasers, min_sep)
+                if picks:
+                    break
             if picks:
                 break
-            if fallback is None:  # 범위에 맞는 칸이 없을 때를 대비해 여유가 충분한 칸을 기억
+            if fallback is None:  # 범위에 맞는 칸이 없을 때를 대비해 여유가 충분한 칸을 기억 (그 판의 미로와 함께)
                 safe_enough = [p for p in off_route if slack[p] >= lo]
-                fallback = self.pick_spread(safe_enough, n_chasers, min_sep // 2)
+                fp = self.pick_spread(safe_enough, n_chasers, min_sep // 2)
+                if fp:
+                    fallback = (self.grid, self.exit, key_tiles, fp, route)  # (이 경우 보장 구간은 0으로 본다)
         if not picks:
-            picks = fallback or sorted(off_route, key=lambda p: -slack[p])[:n_chasers]
+            protect = 0
+            if fallback:
+                self.grid, self.exit, key_tiles, picks, route = fallback
+            else:
+                picks = sorted(off_route, key=lambda p: -slack[p])[:n_chasers]
         self.player = Mover(start)
         self.chasers = [Mover(p) for p in picks]
         for i, c in enumerate(self.chasers):  # 역할 배정: 사냥꾼, 순찰형, 길목 차단형, 순찰형
             self.assign_role(c, ROLE_ORDER[i % len(ROLE_ORDER)])
-        route_tiles = set(route)
-        blocked = set(picks) | {start, self.exit}
+        route_tiles = set(chain_route(self.grid, [start, *key_tiles, self.exit]))   # 아이템은 열쇠를 거치는 전체 경로에서 벗어난 곳에
+        blocked = set(picks) | {start, self.exit} | set(key_tiles)
         self.items = [Item(k, p) for k, p in
                       place_items(self.grid, route_tiles, blocked, item_kinds(self.stage), self.rng)]
+        self.items += [Item("key", p) for p in key_tiles]   # 열쇠: 모두 모아야 출구가 열린다
+        self.key_total, self.keys_got = len(key_tiles), 0
+        self.key_order = list(key_tiles)   # 열쇠를 모으는 기준 순서
+        self.protect_keys = protect        # 추격자 배치가 '열쇠 몇 개를 거치는 경로'까지 공평함을 보장하는지
+        self._reach = {}
         self.ammo = 0       # 화살은 단계마다 새로 시작한다 (남은 화살을 다음 단계로 가져가지 않음)
         self.arrows = []    # 날아가는 화살들
         self.fire_cd = 0.0  # 다음 발사까지 남은 시간
@@ -255,6 +293,32 @@ class Game:
         self.elapsed = 0.0
         self.death_paths = []
 
+    def pick_keys(self, start, goal, n):
+        """열쇠 n개를 놓을 칸을 '가는 순서'대로 돌려준다. 시작점·출구에서 충분히 떨어지고 서로도 떨어진 곳을 고르며,
+        자리가 없으면 개수를 줄인다. 순서는 시작점에서 가까운 것부터 차례로 (공평성 계산의 기준 경로가 된다)."""
+        if n <= 0:
+            return []
+        d_start, d_goal = bfs_distances(self.grid, start), bfs_distances(self.grid, goal)
+        cands = [p for p, d in d_start.items() if d >= KEY_MIN_DIST and p != goal and d_goal.get(p, 0) >= 4]
+        for want in range(n, 0, -1):
+            for sep in (KEY_SEP, KEY_SEP // 2):
+                picks = self.pick_spread(cands, want, sep) if want > 1 else (self.rng.sample(cands, 1) if cands else [])
+                if picks:
+                    order, cur = [], start
+                    left = list(picks)
+                    while left:
+                        dist = bfs_distances(self.grid, cur)
+                        nxt = min(left, key=lambda q: dist.get(q, 1 << 30))
+                        left.remove(nxt)
+                        order.append(nxt)
+                        cur = nxt
+                    return order
+        return []
+
+    def exit_open(self):
+        """열쇠를 모두 모아 출구가 열렸는지."""
+        return self.keys_got >= self.key_total
+
     def pick_spread(self, spots, n, min_sep):
         """spots에서 모든 쌍이 서로 '걸어서' min_sep칸 이상 떨어진 n곳을 무작위로 고른다 (없으면 빈 목록).
         화면상 거리가 아니라 걸어야 하는 거리를 쓴다: 벽 하나 사이로 가까워 보여도 길이 멀면 떨어진 것."""
@@ -266,7 +330,9 @@ class Game:
                 return picks
             ok = True
             for i, a in enumerate(picks[:-1]):
-                reach = bfs_distances(self.grid, a)
+                reach = self._reach.get(a)
+                if reach is None:
+                    reach = self._reach[a] = bfs_distances(self.grid, a)
                 if any(reach.get(b, 1 << 30) < min_sep for b in picks[i + 1:]):
                     ok = False
                     break
@@ -343,6 +409,8 @@ class Game:
                     self.ammo = min(ARROW_MAX, self.ammo + ARROW_PER_ITEM)
                 elif it.kind == "shield":
                     self.shield = True
+                elif it.kind == "key":
+                    self.keys_got += 1
 
     def face(self, d):
         """바라보는 방향을 바꾼다 (방향키를 누르면, 벽에 막혀 못 가더라도 그쪽을 본다)."""
@@ -506,7 +574,7 @@ class Game:
                 self.pickup()
                 self.player_timer = self.player_step()
                 self.last_move_dir = d
-                if self.player.pos == self.exit:
+                if self.player.pos == self.exit and self.exit_open():
                     self.total_time += self.elapsed
                     self.state = "win" if self.stage >= FINAL_STAGE else "clear"
                     if self.state == "win":
@@ -565,7 +633,12 @@ class View:
                 pygame.draw.rect(s, WALL_C if v else FLOOR_C, (ox + x * ts, oy + y * ts, ts, ts))
 
         ex, ey = center(g.exit)
-        pygame.draw.rect(s, EXIT_C, (ex - ts * 0.4, ey - ts * 0.4, ts * 0.8, ts * 0.8), border_radius=4)
+        if g.exit_open():
+            pygame.draw.rect(s, EXIT_C, (ex - ts * 0.4, ey - ts * 0.4, ts * 0.8, ts * 0.8), border_radius=4)
+        else:  # 잠긴 출구: 어두운 칸에 자물쇠 모양(테두리 + 가운데 점)
+            pygame.draw.rect(s, (70, 84, 78), (ex - ts * 0.4, ey - ts * 0.4, ts * 0.8, ts * 0.8), border_radius=4)
+            pygame.draw.rect(s, ITEM_C["key"], (ex - ts * 0.4, ey - ts * 0.4, ts * 0.8, ts * 0.8), max(2, ts // 10), border_radius=4)
+            pygame.draw.circle(s, ITEM_C["key"], (ex, ey), max(2, ts * 0.1))
 
         for it in g.items:
             self.draw_item(it.kind, center(it.pos), ts)
@@ -608,6 +681,8 @@ class View:
         self.text(self.font, f"{g.elapsed:5.1f}초", TEXT_C, (WIN_W - 70, HUD_H // 2))
         if g.state == "play":
             msg = f"추격자 출발까지 {g.grace:.1f}초" if g.grace > 0 else "도망쳐!"
+            if g.player.pos == g.exit and not g.exit_open():
+                msg = f"열쇠가 {g.key_total - g.keys_got}개 더 필요해요!"
             self.text(self.font, msg, CHASER_C if g.grace <= 0 else TEXT_C, (WIN_W // 2, HUD_H // 2))
             self.draw_effects(g)
 
@@ -673,7 +748,7 @@ class View:
             pygame.draw.circle(s, {"red": CHASER_C, "orange": PATROL_C, "purple": GUARD_C}[kind], c, 14)
         elif kind == "exit":
             pygame.draw.rect(s, EXIT_C, (c[0] - 13, c[1] - 13, 26, 26), border_radius=4)
-        elif kind in ("arrow", "shield"):
+        elif kind in ("arrow", "shield", "key"):
             self.draw_item(kind, c, 36)
         else:
             pygame.draw.circle(s, (90, 96, 124), c, 5)
@@ -701,6 +776,13 @@ class View:
     def draw_item(self, kind, c, ts):
         """아이템 도형: 화살 = 노란 화살표(위쪽을 향한 삼각형 머리 + 몸통)."""
         s, col, r = self.screen, ITEM_C[kind], ts * 0.38
+        if kind == "key":  # 열쇠 = 동그란 머리 + 막대 + 이빨 두 개
+            r = r * 1.35   # 작은 칸에서도 눈에 띄게 다른 아이템보다 크게
+            pygame.draw.circle(s, col, (c[0] - r * 0.45, c[1]), r * 0.42, max(2, int(ts // 8)))
+            pygame.draw.line(s, col, (c[0] - r * 0.05, c[1]), (c[0] + r * 0.85, c[1]), max(2, int(ts // 8)))
+            pygame.draw.line(s, col, (c[0] + r * 0.55, c[1]), (c[0] + r * 0.55, c[1] + r * 0.4), max(2, int(ts // 9)))
+            pygame.draw.line(s, col, (c[0] + r * 0.85, c[1]), (c[0] + r * 0.85, c[1] + r * 0.4), max(2, int(ts // 9)))
+            return
         if kind == "shield":  # 방패 = 하늘색 고리 안에 점
             pygame.draw.circle(s, col, c, r, max(2, int(ts // 7)))
             pygame.draw.circle(s, col, c, r * 0.3)
@@ -714,6 +796,10 @@ class View:
             self.text(self.font, f"화살 {g.ammo}발", ITEM_C["arrow"], (700, HUD_H // 2))
         if g.shield:
             self.text(self.font, "방패", ITEM_C["shield"], (790, HUD_H // 2))
+        if g.key_total:
+            done = g.exit_open()
+            self.text(self.font, f"열쇠 {g.keys_got}/{g.key_total}" + ("  출구 열림!" if done else ""),
+                      EXIT_C if done else ITEM_C["key"], (260 if not done else 290, HUD_H // 2))
 
     def overlay(self):
         dim = pygame.Surface((WIN_W, WIN_H), pygame.SRCALPHA)

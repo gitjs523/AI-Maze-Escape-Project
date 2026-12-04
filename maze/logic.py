@@ -184,19 +184,30 @@ def route_nodes(grid, start, goal):
     return {n: s for n, s in d_start.items() if s + d_goal[n] == total}
 
 
-def chaser_slack_map(grid, start, goal, human_step, chaser_step, grace, delay):
+def chain_route(grid, waypoints):
+    """경유지를 차례로 거쳐 가는 경로 위의 모든 칸 {좌표: 시작점에서의 걸음 수}.
+    (시작 → 열쇠들 → 출구처럼 구간마다 최단 경로를 이어 붙인다. 두 번 지나는 칸은 먼저 지나는 시점을 쓴다.)"""
+    route, base = {}, 0
+    for a, b in zip(waypoints, waypoints[1:]):
+        for n, st in route_nodes(grid, a, b).items():
+            route[n] = min(route.get(n, 1 << 30), base + st)
+        base += bfs_distances(grid, a)[b]
+    return route
+
+
+def chaser_slack_map(grid, start, goal, human_step, chaser_step, grace, delay, via=()):
     """추격자가 각 칸에서 출발할 때의 '여유 시간(초)'을 한 번에 계산한다.
 
     플레이어는 delay초 뒤부터 칸당 human_step초로 최단 경로를 가고, 추격자는 grace초 뒤 출발해
     칸당 chaser_step초로 쫓는다고 본다. 여유 = (추격자가 경로의 어떤 칸에 도착하는 시각)과
     (플레이어가 그 칸을 지나는 시각)의 차이 중 가장 작은 값. 클수록 플레이어에게 유리하고,
-    0 미만이면 길목에서 잡힐 수 있다.
+    0 미만이면 길목에서 잡힐 수 있다. via(열쇠 등 경유지)를 주면 시작→경유지들→출구 순서로 가는 경로를 기준으로 한다.
 
     경로의 각 칸을 시작점으로 하는 다중 출발 다익스트라 한 번으로 모든 칸의 값을 구한다.
     """
     import heapq
 
-    route = route_nodes(grid, start, goal)
+    route = chain_route(grid, [start, *via, goal]) if via else route_nodes(grid, start, goal)
     best = {n: grace - chaser_step - delay - s * human_step for n, s in route.items()}
     heap = [(v, n) for n, v in best.items()]
     heapq.heapify(heap)
@@ -212,9 +223,9 @@ def chaser_slack_map(grid, start, goal, human_step, chaser_step, grace, delay):
     return best, route
 
 
-def route_slack(grid, start, goal, chaser_positions, human_step, chaser_step, grace, delay):
+def route_slack(grid, start, goal, chaser_positions, human_step, chaser_step, grace, delay, via=()):
     """chaser_slack_map과 같은 값을 칸마다 직접 BFS로 계산한다 (검증용). 경로 위에 서 있으면 -1e9."""
-    route = route_nodes(grid, start, goal)
+    route = chain_route(grid, [start, *via, goal]) if via else route_nodes(grid, start, goal)
     if any(c in route for c in chaser_positions):
         return -1e9
     dists = [bfs_distances(grid, c) for c in chaser_positions]
