@@ -24,7 +24,7 @@ GUARD_C = (190, 110, 255)  # 길목 차단형 추격자(길목을 막고 선 중
 EXIT_C = (90, 230, 130)
 PATH_C = (255, 180, 80)
 TEXT_C = (235, 238, 245)
-ITEM_C = {"arrow": (255, 220, 70)}
+ITEM_C = {"arrow": (255, 220, 70), "shield": (90, 200, 255)}
 
 PLAYER_STEP = 0.13  # 플레이어가 한 칸 가는 시간(초). 시험 중: 이전 값 0.11(9.1칸/초) → 0.13(7.7칸/초)
 GRACE = 2.0         # 단계 시작 후 추격자가 출발하기까지 (초)
@@ -33,6 +33,8 @@ RESPAWN_TIME = 10.0  # 처치된 추격자가 먼 곳에서 다시 나타나기�
 ARROW_SPEED = 18.0   # 화살이 날아가는 속도(칸/초)
 ARROW_PER_ITEM = 1   # 화살 아이템 하나를 먹으면 얻는 화살 수
 ARROW_MAX = 3        # 한 번에 들 수 있는 화살 수
+SHIELD_GRACE = 1.5   # 방패가 깨진 뒤 잡히지 않는 시간(초): 추격자가 같은 칸에 있어도 이 동안은 안전
+SHIELD_FROM = 3      # 이 단계부터 방패 아이템이 나온다
 ARROW_HIT_RADIUS = 0.6  # 화살과 추격자의 화면상 거리가 이 값(칸) 이하이면 맞은 것
 FIRE_COOLDOWN = 0.4  # 발사 후 다음 발사까지(초)
 PATROL_DETECT = 8    # 순찰형 추격자가 플레이어를 발견하는 거리(걸어서 칸 수)
@@ -79,8 +81,8 @@ MANUAL_PAGES = [
     ("아이템", [
         ("arrow", "화살", "먹으면 화살 1발(최대 3발). 스페이스로 쏘면 직선으로 날아가 벽에서 멈추고, 맞은 추격자는 쓰러집니다."),
         ("none", "추격자 재등장", "쓰러진 추격자는 %d초 뒤 플레이어에게서 먼 곳에 다시 나타납니다. 일직선 복도에서 노려 보세요." % int(RESPAWN_TIME)),
-        ("none", "등장 위치", "2단계부터 1개, 4단계부터 2개. 길에서 조금 벗어난 곳에 있어서 먹으려면 돌아가야 합니다."),
-        ("none", "단계마다 초기화", "남은 화살은 다음 단계로 가져가지 않습니다."),
+        ("shield", "방패", "%d단계부터 나옵니다. 먹으면 하늘색 고리가 생기고, 추격자에게 닿아도 한 번은 막아 줍니다. 깨진 뒤 %.1f초는 잡히지 않으니 그 사이에 도망치세요." % (SHIELD_FROM, SHIELD_GRACE)),
+        ("none", "등장 위치", "화살은 2단계부터 1개, 4단계부터 2개. 길에서 조금 벗어난 곳에 있어서 먹으려면 돌아가야 합니다. 남은 아이템은 다음 단계로 가져가지 않습니다."),
     ]),
     ("손전등 시야", [
         ("player", "낮과 밤", "홀수 단계는 낮, 짝수 단계는 밤입니다. 밤에는 미로는 보이지만, 플레이어 주변 밝은 원(손전등) 밖에 있는 추격자는 보이지 않습니다."),
@@ -125,11 +127,12 @@ def manual_hit(pos, page):
 
 
 def item_kinds(stage):
-    """단계별로 미로에 놓이는 아이템. 1단계는 아이템 없이 달리기만, 2단계부터 화살, 4단계부터 화살 2개.
+    """단계별로 미로에 놓이는 아이템. 1단계는 아이템 없이 달리기만, 2단계부터 화살, 4단계부터 화살 2개, 3단계부터 방패 1개.
     (아이템은 도움만 되므로 난이도 설계의 공평성 계산에는 영향이 없다.)"""
     if stage < 2:
         return []
-    return ["arrow"] if stage < 4 else ["arrow", "arrow"]
+    kinds = ["arrow"] if stage < 4 else ["arrow", "arrow"]
+    return kinds + ["shield"] if stage >= SHIELD_FROM else kinds
 
 
 def slack_window(stage):
@@ -241,6 +244,8 @@ class Game:
         self.ammo = 0       # 화살은 단계마다 새로 시작한다 (남은 화살을 다음 단계로 가져가지 않음)
         self.arrows = []    # 날아가는 화살들
         self.fire_cd = 0.0  # 다음 발사까지 남은 시간
+        self.shield = False       # 방패를 들고 있는지 (단계가 바뀌면 초기화)
+        self.shield_left = 0.0    # 방패가 깨진 뒤 남은 무적 시간(초)
         self.facing = (1, 0)
         self.respawns = []  # 처치된 추격자가 다시 나타나기까지 남은 시간(초) 목록
         self.respawn_roles = []  # 위 목록과 같은 순서의 역할(되살아날 때 같은 역할로)
@@ -336,6 +341,8 @@ class Game:
                 self.items.remove(it)
                 if it.kind == "arrow":
                     self.ammo = min(ARROW_MAX, self.ammo + ARROW_PER_ITEM)
+                elif it.kind == "shield":
+                    self.shield = True
 
     def face(self, d):
         """바라보는 방향을 바꾼다 (방향키를 누르면, 벽에 막혀 못 가더라도 그쪽을 본다)."""
@@ -443,6 +450,12 @@ class Game:
     def resolve_collisions(self):
         """플레이어와 추격자가 같은 칸이면 잡힘(게임 오버). 게임이 끝났으면 True."""
         if any(c.pos == self.player.pos for c in self.chasers):
+            if self.shield_left > 0:      # 방패가 막 깨진 직후의 무적 시간
+                return False
+            if self.shield:               # 방패가 한 번 막아 준다: 깨지고 잠깐 무적
+                self.shield = False
+                self.shield_left = SHIELD_GRACE
+                return False
             self.finish_caught()
             return True
         return False
@@ -464,6 +477,7 @@ class Game:
             return
         self.elapsed += dt
         self.fire_cd = max(0.0, self.fire_cd - dt)
+        self.shield_left = max(0.0, self.shield_left - dt)
         self.advance_arrows(dt)
         for i in range(len(self.respawns) - 1, -1, -1):  # 처치된 추격자 재등장
             self.respawns[i] -= dt
@@ -576,6 +590,9 @@ class View:
             pygame.draw.circle(s, col, center(c.draw_pos()), r)
         pc = center(g.player.draw_pos())
         pygame.draw.circle(s, PLAYER_C, pc, r)
+        if g.state == "play" and (g.shield or g.shield_left > 0):  # 방패: 플레이어를 감싸는 고리 (깨진 뒤 무적 동안은 깜빡임)
+            if g.shield or int(g.shield_left * 10) % 2 == 0:
+                pygame.draw.circle(s, ITEM_C["shield"], pc, r * 1.55, max(2, ts // 8))
         if g.state == "play" and g.ammo > 0:  # 화살을 들고 있으면 바라보는 쪽에 조준점 표시
             fx, fy = g.facing
             pygame.draw.circle(s, ITEM_C["arrow"], (pc[0] + fx * ts * 0.55, pc[1] + fy * ts * 0.55), max(2, ts // 8))
@@ -656,8 +673,8 @@ class View:
             pygame.draw.circle(s, {"red": CHASER_C, "orange": PATROL_C, "purple": GUARD_C}[kind], c, 14)
         elif kind == "exit":
             pygame.draw.rect(s, EXIT_C, (c[0] - 13, c[1] - 13, 26, 26), border_radius=4)
-        elif kind == "arrow":
-            self.draw_item("arrow", c, 36)
+        elif kind in ("arrow", "shield"):
+            self.draw_item(kind, c, 36)
         else:
             pygame.draw.circle(s, (90, 96, 124), c, 5)
 
@@ -684,6 +701,10 @@ class View:
     def draw_item(self, kind, c, ts):
         """아이템 도형: 화살 = 노란 화살표(위쪽을 향한 삼각형 머리 + 몸통)."""
         s, col, r = self.screen, ITEM_C[kind], ts * 0.38
+        if kind == "shield":  # 방패 = 하늘색 고리 안에 점
+            pygame.draw.circle(s, col, c, r, max(2, int(ts // 7)))
+            pygame.draw.circle(s, col, c, r * 0.3)
+            return
         pygame.draw.polygon(s, col, [(c[0], c[1] - r), (c[0] - r * 0.7, c[1] + r * 0.1), (c[0] + r * 0.7, c[1] + r * 0.1)])
         pygame.draw.rect(s, col, (c[0] - r * 0.18, c[1], r * 0.36, r))
 
@@ -691,6 +712,8 @@ class View:
         """위쪽 정보줄에 가진 화살 수를 표시한다."""
         if g.ammo > 0:
             self.text(self.font, f"화살 {g.ammo}발", ITEM_C["arrow"], (700, HUD_H // 2))
+        if g.shield:
+            self.text(self.font, "방패", ITEM_C["shield"], (790, HUD_H // 2))
 
     def overlay(self):
         dim = pygame.Surface((WIN_W, WIN_H), pygame.SRCALPHA)

@@ -7,7 +7,7 @@ import sys
 os.environ["SDL_VIDEODRIVER"] = "dummy"
 sys.path.insert(0, os.path.dirname(__file__))
 from main import (Game, stage_params, PLAYER_STEP, GRACE, InputBuffer, KEY_DIRS, FINAL_STAGE, REF_PLAYER_STEP,
-                  HUMAN_STEP, HUMAN_DELAY, slack_window, Item, item_kinds, RESPAWN_TIME, Mover, ARROW_PER_ITEM, ARROW_MAX, FIRE_COOLDOWN, PATROL_DETECT, PATROL_LOSE, PATROL_LEN, GUARD_DETECT, GUARD_LOSE, ROLE_ORDER, is_night, flash_radius, record_line)
+                  HUMAN_STEP, HUMAN_DELAY, slack_window, Item, item_kinds, RESPAWN_TIME, Mover, ARROW_PER_ITEM, ARROW_MAX, FIRE_COOLDOWN, PATROL_DETECT, PATROL_LOSE, PATROL_LEN, GUARD_DETECT, GUARD_LOSE, ROLE_ORDER, is_night, flash_radius, record_line, SHIELD_GRACE, SHIELD_FROM)
 import pygame
 from logic import place_items, distances_from, bfs_distances, route_nodes, astar, safe_path_exists, shortest_routes_safe, route_slack, chaser_slack_map, generate_maze, farthest_floor
 
@@ -295,8 +295,54 @@ def test_respawned_chaser_appears_far_from_player():
 
 
 def test_item_kinds_by_stage():
-    assert item_kinds(1) == [] and item_kinds(2) == ["arrow"] and item_kinds(3) == ["arrow"]
-    assert item_kinds(4) == ["arrow", "arrow"] and item_kinds(10) == ["arrow", "arrow"]
+    assert SHIELD_FROM == 3
+    assert item_kinds(1) == [] and item_kinds(2) == ["arrow"] and item_kinds(3) == ["arrow", "shield"]
+    assert item_kinds(4) == ["arrow", "arrow", "shield"] and item_kinds(10) == ["arrow", "arrow", "shield"]
+
+
+def shield_game():
+    """일직선 복도: 플레이어 (1,1), 추격자 (3,1). 추격자가 곧 닿는다."""
+    g = make_corridor_game()                   # grace=99: 추격자는 제자리, 닿는 순간은 테스트가 직접 만든다
+    g.chasers = [Mover((3, 1))]
+    return g
+
+
+def test_shield_pickup_and_block_one_catch_then_brief_invulnerability():
+    g = shield_game()
+    g.items = [Item("shield", (2, 1))]
+    g.update(0.01, RIGHT)                      # (2,1)로 이동해 방패를 먹음
+    assert g.player.pos == (2, 1) and g.shield and g.items == []
+    g.chasers[0].move_to((2, 1))               # 추격자가 같은 칸으로 와서 닿음
+    assert g.resolve_collisions() is False and g.state == "play"   # 방패가 막아 줌
+    assert g.shield is False and abs(g.shield_left - SHIELD_GRACE) < 1e-9
+    assert g.resolve_collisions() is False and g.state == "play"   # 무적 시간 중에는 같은 칸이어도 안 잡힘
+    g.update(SHIELD_GRACE + 0.05, None)                            # 가만히 있으면 무적이 끝난 뒤 잡힘
+    assert g.shield_left == 0.0
+    assert g.resolve_collisions() is True and g.state == "over"
+
+
+def test_without_shield_touch_is_game_over_and_shield_resets_each_stage():
+    g = shield_game()
+    g.chasers[0].move_to(g.player.pos)
+    assert g.resolve_collisions() is True and g.state == "over"
+    g2 = shield_game()
+    g2.shield, g2.shield_left = True, 0.7
+    g2.start_stage()
+    assert g2.shield is False and g2.shield_left == 0.0            # 단계가 바뀌면 방패 초기화
+
+
+def test_shield_is_never_stacked():
+    g = shield_game()
+    g.items = [Item("shield", (2, 1)), Item("shield", (3, 1))]
+    g.chasers = []
+    g.update(0.01, RIGHT)
+    g.player_timer = 0.0
+    g.update(0.01, RIGHT)
+    assert g.shield is True and g.items == []                       # 두 개를 먹어도 하나만 든다(두 번 막지 않음)
+    g.chasers = [Mover(g.player.pos)]
+    assert g.resolve_collisions() is False
+    g.shield_left = 0.0
+    assert g.resolve_collisions() is True
 
 
 def test_arrow_item_pickup_adds_ammo_with_cap():
@@ -628,7 +674,9 @@ def test_manual_numbers_match_the_game_rules():
     text = " ".join(body for _, entries in MANUAL_PAGES for _, _, body in entries)
     assert [stage_params(s)[2] for s in (1, 2, 3, 5, 6, 8, 9)] == [1, 1, 2, 2, 3, 3, 4]
     assert "1~2단계 1명, 3~5단계 2명, 6~8단계 3명, 9단계부터 4명" in text
-    assert item_kinds(1) == [] and len(item_kinds(2)) == 1 and len(item_kinds(4)) == 2
+    arrows = lambda n: item_kinds(n).count("arrow")
+    assert item_kinds(1) == [] and arrows(2) == 1 and arrows(4) == 2
+    assert f"{SHIELD_FROM}단계부터 나옵니다" in text and f"{SHIELD_GRACE:.1f}초" in text
     assert "2단계부터 1개, 4단계부터 2개" in text
     assert f"{PATROL_DETECT}칸 안으로" in text and f"{PATROL_LOSE}칸 넘게" in text
     assert f"{int(RESPAWN_TIME)}초 뒤" in text
