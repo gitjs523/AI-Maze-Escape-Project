@@ -37,6 +37,8 @@ SHIELD_GRACE = 1.5   # 방패가 깨진 뒤 잡히지 않는 시간(초): 추격
 KEY_FROM = 3         # 이 단계부터 열쇠가 있다: 열쇠를 모두 모아야 출구가 열린다
 KEY_MIN_DIST = 6     # 열쇠는 시작점에서 걸어서 이만큼 이상 떨어진 곳에 놓인다
 KEY_SEP = 8          # 열쇠끼리는 걸어서 이만큼 이상 떨어져 있다
+ITEM_RESPAWN_TIME = 25.0   # 먹은 화살·방패가 다시 나타나기까지(초). 열쇠는 다시 나오지 않는다
+ITEM_RESPAWN_FAR = 10      # 다시 나타나는 곳은 플레이어에게서 걸어서 이만큼 이상 먼 칸
 SHIELD_FROM = 3      # 이 단계부터 방패 아이템이 나온다
 ARROW_HIT_RADIUS = 0.6  # 화살과 추격자의 화면상 거리가 이 값(칸) 이하이면 맞은 것
 FIRE_COOLDOWN = 0.4  # 발사 후 다음 발사까지(초)
@@ -85,7 +87,7 @@ MANUAL_PAGES = [
         ("arrow", "화살", "먹으면 화살 1발(최대 3발). 스페이스로 쏘면 직선으로 날아가 벽에서 멈추고, 맞은 추격자는 쓰러집니다."),
         ("none", "추격자 재등장", "쓰러진 추격자는 %d초 뒤 플레이어에게서 먼 곳에 다시 나타납니다. 일직선 복도에서 노려 보세요." % int(RESPAWN_TIME)),
         ("shield", "방패", "%d단계부터 나옵니다. 먹으면 하늘색 고리가 생기고, 추격자에게 닿아도 한 번은 막아 줍니다. 깨진 뒤 %.1f초는 잡히지 않으니 그 사이에 도망치세요." % (SHIELD_FROM, SHIELD_GRACE)),
-        ("none", "등장 위치", "화살은 2단계부터 1개, 4단계부터 2개. 길에서 조금 벗어난 곳에 있어서 먹으려면 돌아가야 합니다. 남은 아이템은 다음 단계로 가져가지 않습니다."),
+        ("none", "등장 위치", "화살은 2단계부터 1개, 4단계부터 2개. 길에서 조금 벗어난 곳에 있어서 먹으려면 돌아가야 합니다. 먹은 화살·방패는 약 %d초 뒤 먼 곳에 다시 나타납니다. 남은 아이템은 다음 단계로 가져가지 않습니다." % int(ITEM_RESPAWN_TIME)),
     ]),
     ("열쇠와 출구", [
         ("key", "열쇠", "%d단계부터 미로 곳곳에 열쇠가 있습니다. 길에서 벗어난 곳까지 돌아다니며 모두 모아야 출구가 열립니다." % KEY_FROM),
@@ -282,6 +284,7 @@ class Game:
         self.ammo = 0       # 화살은 단계마다 새로 시작한다 (남은 화살을 다음 단계로 가져가지 않음)
         self.arrows = []    # 날아가는 화살들
         self.fire_cd = 0.0  # 다음 발사까지 남은 시간
+        self.item_respawns = []   # 먹은 아이템이 다시 나타나기까지 [남은 시간, 종류] 목록
         self.shield = False       # 방패를 들고 있는지 (단계가 바뀌면 초기화)
         self.shield_left = 0.0    # 방패가 깨진 뒤 남은 무적 시간(초)
         self.facing = (1, 0)
@@ -314,6 +317,19 @@ class Game:
                         cur = nxt
                     return order
         return []
+
+    def respawn_items(self, dt):
+        """먹은 화살·방패를 시간이 지나면 플레이어에게서 먼 곳(걸어서 ITEM_RESPAWN_FAR칸 이상)에 다시 놓는다."""
+        for entry in list(self.item_respawns):
+            entry[0] -= dt
+            if entry[0] > 0:
+                continue
+            dist = bfs_distances(self.grid, self.player.pos)
+            used = {it.pos for it in self.items} | {c.pos for c in self.chasers} | {self.exit, (1, 1)}
+            cands = [p for p, d in dist.items() if d >= ITEM_RESPAWN_FAR and p not in used]
+            if cands:   # 놓을 곳이 없으면 다음 프레임에 다시 시도
+                self.items.append(Item(entry[1], self.rng.choice(cands)))
+                self.item_respawns.remove(entry)
 
     def exit_open(self):
         """열쇠를 모두 모아 출구가 열렸는지."""
@@ -407,10 +423,12 @@ class Game:
                 self.items.remove(it)
                 if it.kind == "arrow":
                     self.ammo = min(ARROW_MAX, self.ammo + ARROW_PER_ITEM)
+                    self.item_respawns.append([ITEM_RESPAWN_TIME, "arrow"])
                 elif it.kind == "shield":
                     self.shield = True
+                    self.item_respawns.append([ITEM_RESPAWN_TIME, "shield"])
                 elif it.kind == "key":
-                    self.keys_got += 1
+                    self.keys_got += 1   # 열쇠는 다시 나오지 않는다
 
     def face(self, d):
         """바라보는 방향을 바꾼다 (방향키를 누르면, 벽에 막혀 못 가더라도 그쪽을 본다)."""
@@ -546,6 +564,7 @@ class Game:
         self.elapsed += dt
         self.fire_cd = max(0.0, self.fire_cd - dt)
         self.shield_left = max(0.0, self.shield_left - dt)
+        self.respawn_items(dt)
         self.advance_arrows(dt)
         for i in range(len(self.respawns) - 1, -1, -1):  # 처치된 추격자 재등장
             self.respawns[i] -= dt

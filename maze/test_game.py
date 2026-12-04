@@ -7,7 +7,7 @@ import sys
 os.environ["SDL_VIDEODRIVER"] = "dummy"
 sys.path.insert(0, os.path.dirname(__file__))
 from main import (Game, stage_params, PLAYER_STEP, GRACE, InputBuffer, KEY_DIRS, FINAL_STAGE, REF_PLAYER_STEP,
-                  HUMAN_STEP, HUMAN_DELAY, slack_window, Item, item_kinds, RESPAWN_TIME, Mover, ARROW_PER_ITEM, ARROW_MAX, FIRE_COOLDOWN, PATROL_DETECT, PATROL_LOSE, PATROL_LEN, GUARD_DETECT, GUARD_LOSE, ROLE_ORDER, is_night, flash_radius, record_line, SHIELD_GRACE, SHIELD_FROM, stage_keys, KEY_FROM)
+                  HUMAN_STEP, HUMAN_DELAY, slack_window, Item, item_kinds, RESPAWN_TIME, Mover, ARROW_PER_ITEM, ARROW_MAX, FIRE_COOLDOWN, PATROL_DETECT, PATROL_LOSE, PATROL_LEN, GUARD_DETECT, GUARD_LOSE, ROLE_ORDER, is_night, flash_radius, record_line, SHIELD_GRACE, SHIELD_FROM, stage_keys, KEY_FROM, ITEM_RESPAWN_TIME, ITEM_RESPAWN_FAR)
 import pygame
 from logic import is_floor, place_items, distances_from, bfs_distances, route_nodes, astar, safe_path_exists, shortest_routes_safe, route_slack, chaser_slack_map, generate_maze, farthest_floor
 
@@ -396,6 +396,27 @@ def test_chain_route_goes_through_waypoints_in_order():
     grid = [[1] * 7, [1, 0, 0, 0, 0, 0, 1], [1] * 7]
     r = chain_route(grid, [(1, 1), (5, 1), (3, 1)])      # 오른쪽 끝 열쇠를 찍고 되돌아오는 경로
     assert r[(1, 1)] == 0 and r[(5, 1)] == 4 and r[(3, 1)] == 2   # 두 번 지나는 칸은 먼저 지나는 시점
+
+
+def test_arrow_and_shield_respawn_far_away_but_keys_do_not():
+    g = big_open_game(5)
+    g.state = "play"
+    g.chasers = []
+    g.grace = 99
+    here = g.player.pos
+    g.items = [Item("arrow", here), Item("shield", here), Item("key", here)]
+    g.pickup()                                                  # 한꺼번에 먹음
+    assert g.items == [] and sorted(k for _, k in g.item_respawns) == ["arrow", "shield"]   # 열쇠는 예약 안 됨
+    g.update(ITEM_RESPAWN_TIME - 1.0, None)
+    assert g.items == []                                        # 아직 시간이 안 됨
+    g.update(1.5, None)
+    assert sorted(i.kind for i in g.items) == ["arrow", "shield"] and g.item_respawns == []
+    dist = bfs_distances(g.grid, g.player.pos)
+    for it in g.items:
+        assert dist[it.pos] >= ITEM_RESPAWN_FAR and it.pos != g.exit
+    assert len({i.pos for i in g.items}) == 2                   # 같은 칸에 겹치지 않음
+    g.start_stage()                                             # 단계가 바뀌면 예약도 초기화
+    assert g.item_respawns == []
 
 
 def test_arrow_item_pickup_adds_ammo_with_cap():
