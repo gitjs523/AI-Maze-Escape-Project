@@ -354,6 +354,27 @@ def test_arrow_kills_first_chaser_in_line_and_it_respawns():
     assert len(g.chasers) == 2 or g.state != "play"
 
 
+def test_arrow_never_passes_through_an_oncoming_chaser():
+    """회귀: 마주 오는 추격자가 화살이 있는 칸으로 걸어 들어오면 화살이 통과하던 버그(12/4 사용자 제보)."""
+    for dist in range(3, 9):
+        for off in range(30):  # 발사 시점을 프레임 단위로 바꿔 가며
+            g = make_corridor_game()
+            g.grid = [[1] * 16, [1] + [0] * 14 + [1], [1] * 16]
+            g.player.pos = g.player.prev = (1, 1)
+            g.exit = (14, 1)
+            g.chasers = [Mover((1 + dist, 1))]
+            g.ammo, g.facing, g.respawns, g.grace = 1, RIGHT, [], 0.0   # grace 0: 추격자가 실제로 움직인다
+            for _ in range(off):
+                g.update(1 / 60, None)
+            assert g.state == "play"
+            g.fire()
+            for _ in range(90):
+                g.update(1 / 60, None)
+                if g.kills or g.state != "play":
+                    break
+            assert g.kills == 1 and g.state == "play", f"화살이 통과함: 거리 {dist}, 지연 {off}프레임"
+
+
 def test_arrow_stops_at_wall_and_misses_chaser_out_of_line():
     g = make_corridor_game()                          # (1,1)~(4,1) 가로 복도, (4,2),(4,3) 아래로
     g.ammo = 1

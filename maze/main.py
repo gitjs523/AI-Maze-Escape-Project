@@ -1,4 +1,5 @@
 """AI 추격 미로 탈출 — 2주차: 핵심 기능 (미로 생성, 이동, A* 추격자, 출구/게임 오버/다음 단계)."""
+import math
 import os
 import random
 import sys
@@ -31,6 +32,7 @@ RESPAWN_TIME = 10.0  # 처치된 추격자가 먼 곳에서 다시 나타나기�
 ARROW_SPEED = 18.0   # 화살이 날아가는 속도(칸/초)
 ARROW_PER_ITEM = 1   # 화살 아이템 하나를 먹으면 얻는 화살 수
 ARROW_MAX = 3        # 한 번에 들 수 있는 화살 수
+ARROW_HIT_RADIUS = 0.6  # 화살과 추격자의 화면상 거리가 이 값(칸) 이하이면 맞은 것
 FIRE_COOLDOWN = 0.4  # 발사 후 다음 발사까지(초)
 PATROL_DETECT = 8    # 순찰형 추격자가 플레이어를 발견하는 거리(걸어서 칸 수)
 PATROL_LOSE = 14     # 쫓다가 이 거리보다 멀어지면 놓치고 순찰로 돌아감
@@ -311,16 +313,19 @@ class Game:
                 dist -= step
                 a["x"] += a["d"][0] * step
                 a["y"] += a["d"][1] * step
-                tile = (int(round(a["x"])), int(round(a["y"])))
-                if tile == a["tile"]:
-                    continue
-                a["tile"] = tile
-                if not is_floor(self.grid, tile):
-                    self.arrows.remove(a)
-                    break
-                hit = [c for c in self.chasers if c.pos == tile]
+                tile = (int(math.floor(a["x"] + 0.5)), int(math.floor(a["y"] + 0.5)))
+                if tile != a["tile"]:
+                    a["tile"] = tile
+                    if not is_floor(self.grid, tile):
+                        self.arrows.remove(a)
+                        break
+                # 화면에 보이는 (부드럽게 움직이는) 위치로 맞았는지 매 걸음 검사한다.
+                # 칸 단위로만 검사하면, 마주 오는 추격자가 화살이 있는 칸으로 걸어 들어올 때 화살이 그냥 통과해 버린다.
+                hit = [c for c in self.chasers
+                       if math.hypot(c.draw_pos()[0] - a["x"], c.draw_pos()[1] - a["y"]) <= ARROW_HIT_RADIUS]
                 if hit:
-                    self.kill_chaser(hit[0])
+                    best = min(hit, key=lambda c: math.hypot(c.draw_pos()[0] - a["x"], c.draw_pos()[1] - a["y"]))
+                    self.kill_chaser(best)
                     self.arrows.remove(a)
                     break
 
