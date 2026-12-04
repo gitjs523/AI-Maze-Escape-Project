@@ -7,6 +7,7 @@ import sys
 import pygame
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import records
 from logic import (astar, bfs_distances, chaser_slack_map, farthest_floor, generate_maze, is_floor,
                    neighbors, place_items)
 
@@ -37,8 +38,17 @@ FIRE_COOLDOWN = 0.4  # 발사 후 다음 발사까지(초)
 PATROL_DETECT = 8    # 순찰형 추격자가 플레이어를 발견하는 거리(걸어서 칸 수)
 PATROL_LOSE = 14     # 쫓다가 이 거리보다 멀어지면 놓치고 순찰로 돌아감
 PATROL_LEN = (8, 14)  # 순찰 구간 길이(두 지점 사이 걸어서 칸 수)
-FLASH_STAGE = 5      # 이 단계부터 손전등 시야: 빛이 닿는 범위 밖의 추격자는 보이지 않는다
-FLASH_RADIUS = 7.0   # 손전등이 비추는 반경(칸). 순찰형·길목 차단형이 쫓기 시작하는 거리(8·6칸)와 비슷하게 맞춤
+def is_night(stage):
+    """짝수 단계는 밤(손전등 시야), 홀수 단계는 낮. 밤에는 빛이 닿는 범위 밖의 추격자가 보이지 않는다."""
+    return stage % 2 == 0
+
+
+def flash_radius(stage):
+    """밤 단계에서 손전등이 비추는 반경(칸): 2단계 8칸에서 시작해 단계가 오를수록 좁아져 10단계 6칸.
+    (순찰형·길목 차단형이 쫓기 시작하는 거리 8·6칸과 비슷하게 맞춤)"""
+    return max(6.0, 8.5 - 0.25 * stage)
+
+
 GUARD_DETECT = 6     # 길목 차단형이 자리를 박차고 쫓아오는 거리(걸어서 칸 수)
 GUARD_LOSE = 12      # 쫓다가 이 거리보다 멀어지면 포기하고 자기 자리로 돌아감
 ROLE_ORDER = ("hunter", "patrol", "guard", "patrol")  # 추격자가 여럿일 때 앞에서부터 맡는 역할
@@ -73,7 +83,8 @@ MANUAL_PAGES = [
         ("none", "단계마다 초기화", "남은 화살은 다음 단계로 가져가지 않습니다."),
     ]),
     ("손전등 시야", [
-        ("player", "%d단계부터" % FLASH_STAGE, "미로는 계속 보이지만, 플레이어 주변 %d칸 밖에 있는 추격자는 보이지 않습니다. 밝은 원이 손전등이 비추는 범위입니다." % int(FLASH_RADIUS)),
+        ("player", "낮과 밤", "홀수 단계는 낮, 짝수 단계는 밤입니다. 밤에는 미로는 보이지만, 플레이어 주변 밝은 원(손전등) 밖에 있는 추격자는 보이지 않습니다."),
+        ("none", "손전등 반경", "2단계 %d칸에서 시작해 단계가 오를수록 좁아져 10단계에서는 %d칸입니다." % (flash_radius(2), flash_radius(10))),
         ("none", "대처법", "보이지 않는 곳에서도 추격자는 똑같이 움직입니다. 소리 없이 다가오니, 갈림길에서 뒤를 조심하고 화살은 아껴 두세요."),
         ("none", "게임 오버", "잡히면 모든 추격자와 추격 경로가 다시 보입니다."),
     ]),
@@ -179,8 +190,11 @@ class Item:
 class Game:
     """게임 상태와 규칙. 화면이 없어도 update()로 돌릴 수 있다 (테스트용)."""
 
-    def __init__(self, rng=None):
+    def __init__(self, rng=None, records_path=None):
         self.rng = rng or random.Random()
+        self.records_path = records_path   # 기록 파일 위치(없으면 기록을 저장하지 않음: 테스트용)
+        self.records = records.load(records_path) if records_path else records.default_records()
+        self.new_record = False            # 방금 끝낸 도전이 최단 시간 신기록인지
         self.stage = 1
         self.total_time = 0.0  # 지금까지 깬 단계들에 걸린 시간 합계
         self.kills = 0         # 이번 도전에서 처치한 추격자 수
@@ -274,18 +288,42 @@ class Game:
     def to_menu(self):
         self.state = "menu"
 
+    def save_records(self):
+        if self.records_path:
+            records.save(self.records_path, self.records)
+
+    def note_stage(self):
+        """지금 단계에 들어섰음을 기록한다 (최고 단계)."""
+        if self.stage > self.records["best_stage"]:
+            self.records["best_stage"] = self.stage
+            self.save_records()
+
+    def record_win(self):
+        """전체 클리어를 기록한다: 클리어 횟수와 최단 시간."""
+        self.records["clears"] += 1
+        best = self.records["best_time"]
+        self.new_record = best is None or self.total_time < best
+        if self.new_record:
+            self.records["best_time"] = round(self.total_time, 1)
+        self.save_records()
+
     def next_stage(self):
         self.stage += 1
         self.start_stage()
         self.state = "play"
+        self.note_stage()
 
     def restart(self):
         self.stage = 1
         self.total_time = 0.0
         self.kills = 0
         self.ammo = 0
+        self.new_record = False
         self.start_stage()
         self.state = "play"
+        self.records["attempts"] += 1   # 새로 시작할 때마다 도전 1회
+        self.save_records()
+        self.note_stage()
 
     def player_step(self):
         """플레이어가 한 칸 가는 데 걸리는 시간(초)."""
@@ -340,15 +378,15 @@ class Game:
 
     def flashlight_on(self):
         """손전등 시야가 켜지는 단계인지 (게임 오버·클리어 화면에서는 모두 보여 준다)."""
-        return self.state == "play" and self.stage >= FLASH_STAGE
+        return self.state == "play" and is_night(self.stage)
 
     def visible_chasers(self):
-        """화면에 보일 추격자들. 손전등이 켜져 있으면 플레이어 주변 FLASH_RADIUS칸 안의 추격자만."""
+        """화면에 보일 추격자들. 손전등이 켜져 있으면 플레이어 주변 flash_radius칸 안의 추격자만."""
         if not self.flashlight_on():
             return list(self.chasers)
         px, py = self.player.draw_pos()
         return [c for c in self.chasers
-                if math.hypot(c.draw_pos()[0] - px, c.draw_pos()[1] - py) <= FLASH_RADIUS]
+                if math.hypot(c.draw_pos()[0] - px, c.draw_pos()[1] - py) <= flash_radius(self.stage)]
 
     def assign_role(self, c, role):
         if role == "patrol":
@@ -457,6 +495,8 @@ class Game:
                 if self.player.pos == self.exit:
                     self.total_time += self.elapsed
                     self.state = "win" if self.stage >= FINAL_STAGE else "clear"
+                    if self.state == "win":
+                        self.record_win()
                     return
                 if self.resolve_collisions():
                     return
@@ -523,7 +563,7 @@ class View:
 
         r = ts * 0.36
         if g.flashlight_on():  # 손전등이 비추는 범위를 밝게 표시
-            lr = int(FLASH_RADIUS * ts)
+            lr = int(flash_radius(g.stage) * ts)
             glow = pygame.Surface((lr * 2, lr * 2), pygame.SRCALPHA)
             pygame.draw.circle(glow, (255, 240, 170, 26), (lr, lr), lr)
             pygame.draw.circle(glow, (255, 240, 170, 70), (lr, lr), lr, max(2, ts // 10))
@@ -567,11 +607,13 @@ class View:
             self.text(self.big, "전체 탈출 성공!", EXIT_C, (WIN_W // 2, 280))
             self.text(self.mid, f"{FINAL_STAGE}개 단계를 모두 통과했습니다", TEXT_C, (WIN_W // 2, 365))
             self.text(self.mid, f"총 걸린 시간  {g.total_time:.1f}초", PATH_C, (WIN_W // 2, 415))
+            self.text(self.font, ("신기록!  " if g.new_record else "") + record_line(g.records), EXIT_C if g.new_record else (170, 190, 230), (WIN_W // 2, 455))
             self.text(self.font, "Enter 또는 스페이스: 처음부터 다시   |   Esc: 메뉴", TEXT_C, (WIN_W // 2, 500))
         elif g.state == "over":
             self.text(self.big, "잡혔다!", CHASER_C, (WIN_W // 2, 300))
             self.text(self.font, f"{g.stage}단계에서 종료  |  주황색 선: 추격자가 따라온 길", TEXT_C, (WIN_W // 2, 370))
             self.text(self.font, "R 또는 Enter: 1단계부터 다시   |   Esc: 메뉴", PATH_C, (WIN_W // 2, 410))
+            self.text(self.font, record_line(g.records), (170, 190, 230), (WIN_W // 2, 450))
 
     def draw_button(self, rect, label, selected):
         pygame.draw.rect(self.screen, (60, 72, 120) if selected else (34, 38, 58), rect, border_radius=10)
@@ -585,6 +627,7 @@ class View:
         self.text(self.mid, "길을 찾아 쫓아오는 AI를 피해 출구까지 탈출하세요", (170, 190, 230), (WIN_W // 2, 232))
         for i, (r, label) in enumerate(zip(menu_rects(), MENU_LABELS)):
             self.draw_button(r, label, i == g.menu_index)
+        self.text(self.body, record_line(g.records), (170, 190, 230), (WIN_W // 2, 600))
         self.text(self.body, "위/아래 방향키로 선택,  Enter 로 확인   (마우스 클릭도 가능)", (130, 138, 160), (WIN_W // 2, 650))
 
     def wrap_text(self, text, font, maxw):
@@ -691,13 +734,21 @@ class InputBuffer:
             self.queued = None
 
 
+def record_line(rec):
+    """기록 한 줄: '최고 7단계  |  최단 클리어 155.8초  |  도전 12번'."""
+    if rec["attempts"] == 0 and rec["best_stage"] == 0:
+        return "아직 기록이 없습니다. 첫 도전을 시작해 보세요!"
+    best = f"{rec['best_time']:.1f}초" if rec["best_time"] else "아직 없음"
+    return f"최고 {rec['best_stage']}단계  |  최단 클리어 {best}  |  도전 {rec['attempts']}번"
+
+
 def main():
     pygame.init()
     screen = pygame.display.set_mode((WIN_W, WIN_H))
     pygame.display.set_caption("AI 추격 미로 탈출")
     clock = pygame.time.Clock()
     view = View(screen)
-    game = Game()
+    game = Game(records_path=records.records_path())
     buf = InputBuffer()
     running = True
     while running:

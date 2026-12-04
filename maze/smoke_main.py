@@ -5,6 +5,8 @@ import sys
 
 os.environ["SDL_VIDEODRIVER"] = "dummy"
 os.environ["SDL_AUDIODRIVER"] = "dummy"
+import tempfile
+os.environ["AI_MAZE_RECORDS"] = os.path.join(tempfile.mkdtemp(), "records.json")  # 진짜 기록 파일을 건드리지 않게
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pygame
 import main as game_main

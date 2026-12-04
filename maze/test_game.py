@@ -7,7 +7,7 @@ import sys
 os.environ["SDL_VIDEODRIVER"] = "dummy"
 sys.path.insert(0, os.path.dirname(__file__))
 from main import (Game, stage_params, PLAYER_STEP, GRACE, InputBuffer, KEY_DIRS, FINAL_STAGE, REF_PLAYER_STEP,
-                  HUMAN_STEP, HUMAN_DELAY, slack_window, Item, item_kinds, RESPAWN_TIME, Mover, ARROW_PER_ITEM, ARROW_MAX, FIRE_COOLDOWN, PATROL_DETECT, PATROL_LOSE, PATROL_LEN, GUARD_DETECT, GUARD_LOSE, ROLE_ORDER, FLASH_STAGE, FLASH_RADIUS)
+                  HUMAN_STEP, HUMAN_DELAY, slack_window, Item, item_kinds, RESPAWN_TIME, Mover, ARROW_PER_ITEM, ARROW_MAX, FIRE_COOLDOWN, PATROL_DETECT, PATROL_LOSE, PATROL_LEN, GUARD_DETECT, GUARD_LOSE, ROLE_ORDER, is_night, flash_radius, record_line)
 import pygame
 from logic import place_items, distances_from, bfs_distances, route_nodes, astar, safe_path_exists, shortest_routes_safe, route_slack, chaser_slack_map, generate_maze, farthest_floor
 
@@ -443,20 +443,76 @@ def test_respawned_guard_guards_its_new_spot():
     assert c.role == "guard" and c.post == c.pos
 
 
-def test_flashlight_hides_only_far_chasers_from_flash_stage():
-    g = big_open_game(FLASH_STAGE)
+def test_odd_stages_are_day_and_even_stages_are_night():
+    assert [is_night(n) for n in range(1, 11)] == [False, True] * 5
+    assert flash_radius(2) == 8.0 and flash_radius(10) == 6.0
+    assert all(flash_radius(n) >= flash_radius(n + 2) for n in range(2, 10, 2))   # 단계가 오를수록 좁아짐
+
+
+def test_flashlight_hides_only_far_chasers_at_night():
+    g = big_open_game(6)                                   # 짝수 단계 = 밤
     g.state = "play"
+    R = flash_radius(6)
     dist = bfs_distances(g.grid, g.player.pos)
-    near = [p for p in dist if 1 <= math.hypot(p[0] - g.player.pos[0], p[1] - g.player.pos[1]) <= FLASH_RADIUS - 1][0]
-    far = [p for p in dist if math.hypot(p[0] - g.player.pos[0], p[1] - g.player.pos[1]) > FLASH_RADIUS + 1][0]
+    d = lambda p: math.hypot(p[0] - g.player.pos[0], p[1] - g.player.pos[1])
+    near = [p for p in dist if 1 <= d(p) <= R - 1][0]
+    far = [p for p in dist if d(p) > R + 1][0]
     a, b = Mover(near), Mover(far)
     g.chasers = [a, b]
     assert g.flashlight_on() and g.visible_chasers() == [a]       # 가까운 것만 보임
     g.state = "over"
     assert not g.flashlight_on() and g.visible_chasers() == [a, b]  # 게임 오버에서는 모두 보임
-    g.state, g.stage = "play", FLASH_STAGE - 1
-    assert not g.flashlight_on() and g.visible_chasers() == [a, b]  # 앞 단계에서는 꺼짐
+    g.state, g.stage = "play", 5
+    assert not g.flashlight_on() and g.visible_chasers() == [a, b]  # 낮(홀수 단계)에는 모두 보임
     assert len(a.trail) == 1 and g.chasers == [a, b]                # 안 보여도 게임 규칙은 그대로
+
+
+def test_records_load_save_and_survive_bad_files(tmp_path=None):
+    import tempfile, records
+    d = tempfile.mkdtemp()
+    p = os.path.join(d, "sub", "records.json")
+    assert records.load(p) == records.default_records()            # 파일이 없으면 기본값
+    rec = {"best_stage": 7, "best_time": 155.8, "attempts": 12, "clears": 1}
+    assert records.save(p, rec) and records.load(p) == rec          # 폴더도 만들어 저장하고 그대로 읽힘
+    for junk in ("", "{깨진 json", "[1, 2]", '{"best_stage": "x", "attempts": -3, "best_time": 0}'):
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(junk)
+        assert records.load(p) == records.default_records(), junk    # 깨진 파일도 안전하게 기본값
+    assert records.save(os.path.join(d, "records.json", "x", "y"), rec) is False or True  # 쓸 수 없어도 예외 없음
+    assert records.save(d, rec) is False                             # 폴더에 파일로 쓰려 하면 실패해도 예외 없음
+
+
+def test_game_records_attempts_best_stage_and_best_time():
+    import tempfile, records
+    p = os.path.join(tempfile.mkdtemp(), "records.json")
+    g = Game(random.Random(1), records_path=p)
+    assert g.records == records.default_records() and not os.path.exists(p)   # 시작만으로는 기록 안 함
+    g.restart()
+    g.restart()
+    assert g.records["attempts"] == 2 and g.records["best_stage"] == 1
+    g.next_stage(); g.next_stage()
+    assert g.records["best_stage"] == 3
+    g.restart()                                                        # 다시 시작해도 최고 단계는 유지
+    assert g.records["best_stage"] == 3 and g.records["attempts"] == 3
+    again = Game(random.Random(2), records_path=p)                     # 껐다 켜도 이어짐
+    assert again.records["attempts"] == 3 and again.records["best_stage"] == 3
+    again.restart()
+    again.stage, again.total_time = FINAL_STAGE, 155.84
+    again.record_win()
+    assert again.new_record and again.records["best_time"] == 155.8 and again.records["clears"] == 1
+    again.total_time = 200.0
+    again.record_win()                                                 # 더 느린 기록은 최단 시간을 바꾸지 않음
+    assert not again.new_record and again.records["best_time"] == 155.8 and again.records["clears"] == 2
+    again.total_time = 150.0
+    again.record_win()
+    assert again.new_record and again.records["best_time"] == 150.0
+
+
+def test_record_line_text():
+    assert "기록이 없습니다" in record_line({"best_stage": 0, "best_time": None, "attempts": 0, "clears": 0})
+    line = record_line({"best_stage": 7, "best_time": 155.8, "attempts": 12, "clears": 1})
+    assert "최고 7단계" in line and "155.8초" in line and "도전 12번" in line
+    assert "아직 없음" in record_line({"best_stage": 3, "best_time": None, "attempts": 4, "clears": 0})
 
 
 def test_patroller_stays_on_its_route_while_player_is_far():
