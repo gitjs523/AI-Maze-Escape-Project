@@ -19,7 +19,7 @@ FLOOR_C = (30, 34, 48)
 PLAYER_C = (90, 200, 255)
 CHASER_C = (255, 90, 90)
 PATROL_C = (255, 160, 60)  # 순찰형 추격자(아직 플레이어를 못 찾았을 때)
-GUARD_C = (190, 110, 255)  # 문지기형 추격자(제자리를 지키는 중)
+GUARD_C = (190, 110, 255)  # 길목 차단형 추격자(길목을 막고 선 중)
 EXIT_C = (90, 230, 130)
 PATH_C = (255, 180, 80)
 TEXT_C = (235, 238, 245)
@@ -37,7 +37,9 @@ FIRE_COOLDOWN = 0.4  # 발사 후 다음 발사까지(초)
 PATROL_DETECT = 8    # 순찰형 추격자가 플레이어를 발견하는 거리(걸어서 칸 수)
 PATROL_LOSE = 14     # 쫓다가 이 거리보다 멀어지면 놓치고 순찰로 돌아감
 PATROL_LEN = (8, 14)  # 순찰 구간 길이(두 지점 사이 걸어서 칸 수)
-GUARD_DETECT = 6     # 문지기형이 자리를 박차고 쫓아오는 거리(걸어서 칸 수)
+FLASH_STAGE = 5      # 이 단계부터 손전등 시야: 빛이 닿는 범위 밖의 추격자는 보이지 않는다
+FLASH_RADIUS = 7.0   # 손전등이 비추는 반경(칸). 순찰형·길목 차단형이 쫓기 시작하는 거리(8·6칸)와 비슷하게 맞춤
+GUARD_DETECT = 6     # 길목 차단형이 자리를 박차고 쫓아오는 거리(걸어서 칸 수)
 GUARD_LOSE = 12      # 쫓다가 이 거리보다 멀어지면 포기하고 자기 자리로 돌아감
 ROLE_ORDER = ("hunter", "patrol", "guard", "patrol")  # 추격자가 여럿일 때 앞에서부터 맡는 역할
 REF_PLAYER_STEP = 0.11  # 추격자 속도표를 만들 때 기준으로 삼은 플레이어 속도 (아래 stage_params 참고)
@@ -61,7 +63,7 @@ MANUAL_PAGES = [
     ("추격자 유형", [
         ("red", "사냥꾼 (빨강)", "항상 플레이어의 위치를 알고, 벽을 돌아 최단 경로로 쫓아옵니다."),
         ("orange", "순찰형 (주황)", "정해진 구간을 오가다가 %d칸 안으로 들어오면 쫓아옵니다(쫓는 동안은 빨강). %d칸 넘게 벌어지면 포기하고 순찰로 돌아갑니다." % (PATROL_DETECT, PATROL_LOSE)),
-        ("purple", "문지기형 (보라)", "제자리에서 길목을 지키며 움직이지 않다가, %d칸 안으로 들어오면 쫓아옵니다(쫓는 동안은 빨강). %d칸 넘게 벌어지면 포기하고 자기 자리로 돌아갑니다." % (GUARD_DETECT, GUARD_LOSE)),
+        ("purple", "길목 차단형 (보라)", "한 길목을 막고 서서 움직이지 않다가, %d칸 안으로 들어오면 쫓아옵니다(쫓는 동안은 빨강). %d칸 넘게 벌어지면 포기하고 자기 자리로 돌아갑니다." % (GUARD_DETECT, GUARD_LOSE)),
         ("none", "등장 수", "1~2단계 1명, 3~5단계 2명, 6~8단계 3명, 9단계부터 4명. 닿으면 게임 오버이고, 주황색 선으로 추격 경로를 보여 줍니다."),
     ]),
     ("아이템", [
@@ -69,6 +71,11 @@ MANUAL_PAGES = [
         ("none", "추격자 재등장", "쓰러진 추격자는 %d초 뒤 플레이어에게서 먼 곳에 다시 나타납니다. 일직선 복도에서 노려 보세요." % int(RESPAWN_TIME)),
         ("none", "등장 위치", "2단계부터 1개, 4단계부터 2개. 길에서 조금 벗어난 곳에 있어서 먹으려면 돌아가야 합니다."),
         ("none", "단계마다 초기화", "남은 화살은 다음 단계로 가져가지 않습니다."),
+    ]),
+    ("손전등 시야", [
+        ("player", "%d단계부터" % FLASH_STAGE, "미로는 계속 보이지만, 플레이어 주변 %d칸 밖에 있는 추격자는 보이지 않습니다. 밝은 원이 손전등이 비추는 범위입니다." % int(FLASH_RADIUS)),
+        ("none", "대처법", "보이지 않는 곳에서도 추격자는 똑같이 움직입니다. 소리 없이 다가오니, 갈림길에서 뒤를 조심하고 화살은 아껴 두세요."),
+        ("none", "게임 오버", "잡히면 모든 추격자와 추격 경로가 다시 보입니다."),
     ]),
 ]
 
@@ -149,8 +156,8 @@ class Mover:
         self.role = "hunter"   # hunter: 항상 플레이어 위치를 알고 쫓음 / patrol: 구간을 순찰하다가 가까워지면 쫓음
         self.waypoints = None  # 순찰형: 순찰하는 두 지점
         self.widx = 1          # 순찰형: 지금 향하는 지점 번호
-        self.chasing = False   # 순찰형·문지기형: 플레이어를 쫓는 중인지
-        self.post = None       # 문지기형: 지키는 자리
+        self.chasing = False   # 순찰형·길목 차단형: 플레이어를 쫓는 중인지
+        self.post = None       # 길목 차단형: 지키는 자리
 
     def move_to(self, pos):
         self.prev, self.pos, self.t = self.pos, pos, 0.0
@@ -211,7 +218,7 @@ class Game:
             picks = fallback or sorted(off_route, key=lambda p: -slack[p])[:n_chasers]
         self.player = Mover(start)
         self.chasers = [Mover(p) for p in picks]
-        for i, c in enumerate(self.chasers):  # 역할 배정: 사냥꾼, 순찰형, 문지기형, 순찰형
+        for i, c in enumerate(self.chasers):  # 역할 배정: 사냥꾼, 순찰형, 길목 차단형, 순찰형
             self.assign_role(c, ROLE_ORDER[i % len(ROLE_ORDER)])
         route_tiles = set(route)
         blocked = set(picks) | {start, self.exit}
@@ -330,6 +337,18 @@ class Game:
                     self.kill_chaser(best)
                     self.arrows.remove(a)
                     break
+
+    def flashlight_on(self):
+        """손전등 시야가 켜지는 단계인지 (게임 오버·클리어 화면에서는 모두 보여 준다)."""
+        return self.state == "play" and self.stage >= FLASH_STAGE
+
+    def visible_chasers(self):
+        """화면에 보일 추격자들. 손전등이 켜져 있으면 플레이어 주변 FLASH_RADIUS칸 안의 추격자만."""
+        if not self.flashlight_on():
+            return list(self.chasers)
+        px, py = self.player.draw_pos()
+        return [c for c in self.chasers
+                if math.hypot(c.draw_pos()[0] - px, c.draw_pos()[1] - py) <= FLASH_RADIUS]
 
     def assign_role(self, c, role):
         if role == "patrol":
@@ -503,7 +522,16 @@ class View:
                     pygame.draw.lines(s, PATH_C, False, [center(p) for p in path], max(2, ts // 6))
 
         r = ts * 0.36
-        for c in g.chasers:
+        if g.flashlight_on():  # 손전등이 비추는 범위를 밝게 표시
+            lr = int(FLASH_RADIUS * ts)
+            glow = pygame.Surface((lr * 2, lr * 2), pygame.SRCALPHA)
+            pygame.draw.circle(glow, (255, 240, 170, 26), (lr, lr), lr)
+            pygame.draw.circle(glow, (255, 240, 170, 70), (lr, lr), lr, max(2, ts // 10))
+            pcx, pcy = center(g.player.draw_pos())
+            s.set_clip(pygame.Rect(ox, oy, ts * cols, ts * rows))  # 미로 밖(정보줄)으로 번지지 않게
+            s.blit(glow, (pcx - lr, pcy - lr))
+            s.set_clip(None)
+        for c in g.visible_chasers():
             col = GUARD_C if c.role == "guard" and not c.chasing else PATROL_C if c.role == "patrol" and not c.chasing else CHASER_C
             pygame.draw.circle(s, col, center(c.draw_pos()), r)
         pc = center(g.player.draw_pos())

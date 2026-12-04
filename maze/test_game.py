@@ -1,3 +1,4 @@
+import math
 """Game 상태 흐름 자동 테스트 (화면 없이): python maze/test_game.py"""
 import os
 import random
@@ -6,7 +7,7 @@ import sys
 os.environ["SDL_VIDEODRIVER"] = "dummy"
 sys.path.insert(0, os.path.dirname(__file__))
 from main import (Game, stage_params, PLAYER_STEP, GRACE, InputBuffer, KEY_DIRS, FINAL_STAGE, REF_PLAYER_STEP,
-                  HUMAN_STEP, HUMAN_DELAY, slack_window, Item, item_kinds, RESPAWN_TIME, Mover, ARROW_PER_ITEM, ARROW_MAX, FIRE_COOLDOWN, PATROL_DETECT, PATROL_LOSE, PATROL_LEN, GUARD_DETECT, GUARD_LOSE, ROLE_ORDER)
+                  HUMAN_STEP, HUMAN_DELAY, slack_window, Item, item_kinds, RESPAWN_TIME, Mover, ARROW_PER_ITEM, ARROW_MAX, FIRE_COOLDOWN, PATROL_DETECT, PATROL_LOSE, PATROL_LEN, GUARD_DETECT, GUARD_LOSE, ROLE_ORDER, FLASH_STAGE, FLASH_RADIUS)
 import pygame
 from logic import place_items, distances_from, bfs_distances, route_nodes, astar, safe_path_exists, shortest_routes_safe, route_slack, chaser_slack_map, generate_maze, farthest_floor
 
@@ -440,6 +441,22 @@ def test_respawned_guard_guards_its_new_spot():
     g.spawn_chaser("guard")
     c = g.chasers[-1]
     assert c.role == "guard" and c.post == c.pos
+
+
+def test_flashlight_hides_only_far_chasers_from_flash_stage():
+    g = big_open_game(FLASH_STAGE)
+    g.state = "play"
+    dist = bfs_distances(g.grid, g.player.pos)
+    near = [p for p in dist if 1 <= math.hypot(p[0] - g.player.pos[0], p[1] - g.player.pos[1]) <= FLASH_RADIUS - 1][0]
+    far = [p for p in dist if math.hypot(p[0] - g.player.pos[0], p[1] - g.player.pos[1]) > FLASH_RADIUS + 1][0]
+    a, b = Mover(near), Mover(far)
+    g.chasers = [a, b]
+    assert g.flashlight_on() and g.visible_chasers() == [a]       # 가까운 것만 보임
+    g.state = "over"
+    assert not g.flashlight_on() and g.visible_chasers() == [a, b]  # 게임 오버에서는 모두 보임
+    g.state, g.stage = "play", FLASH_STAGE - 1
+    assert not g.flashlight_on() and g.visible_chasers() == [a, b]  # 앞 단계에서는 꺼짐
+    assert len(a.trail) == 1 and g.chasers == [a, b]                # 안 보여도 게임 규칙은 그대로
 
 
 def test_patroller_stays_on_its_route_while_player_is_far():
