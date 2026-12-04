@@ -738,7 +738,8 @@ class View:
         self.text(self.mid, "길을 찾아 쫓아오는 AI를 피해 출구까지 탈출하세요", (170, 190, 230), (WIN_W // 2, 232))
         for i, (r, label) in enumerate(zip(menu_rects(), MENU_LABELS)):
             self.draw_button(r, label, i == g.menu_index)
-        self.text(self.body, record_line(g.records), (170, 190, 230), (WIN_W // 2, 600))
+        self.text(self.body, record_line(g.records), (170, 190, 230), (WIN_W // 2, 582))
+        self.text(self.body, "게임 조작:  이동 = 방향키 / W A S D   |   무기 발사 = 스페이스 / F   |   Esc = 메뉴", (255, 220, 120), (WIN_W // 2, 616))
         self.text(self.body, "위/아래 방향키로 선택,  Enter 로 확인   (마우스 클릭도 가능)", (130, 138, 160), (WIN_W // 2, 650))
 
     def wrap_text(self, text, font, maxw):
