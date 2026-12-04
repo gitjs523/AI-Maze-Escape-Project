@@ -454,6 +454,83 @@ def test_respawned_patroller_keeps_its_role():
     assert any(c.role == "patrol" for c in g.chasers)
 
 
+def test_game_starts_in_menu_and_menu_actions():
+    from main import MANUAL_PAGES
+    g = Game(random.Random(1))
+    assert g.state == "menu" and g.menu_index == 0
+    g.menu_move(1)
+    assert g.menu_index == 1
+    g.menu_move(1)
+    g.menu_move(1)
+    assert g.menu_index == 0                      # 세 버튼을 돌아 처음으로
+    g.menu_move(-1)
+    assert g.menu_index == 2
+    g.menu_index = 1
+    g.menu_activate()
+    assert g.state == "manual" and g.manual_page == 0
+    g.manual_move(-1)
+    assert g.manual_page == 0                     # 첫 쪽에서 더 못 감
+    for _ in range(10):
+        g.manual_move(1)
+    assert g.manual_page == len(MANUAL_PAGES) - 1  # 마지막 쪽에서 멈춤
+    g.to_menu()
+    assert g.state == "menu"
+    g.stage = 5
+    g.menu_index = 0
+    g.menu_activate()
+    assert g.state == "play" and g.stage == 1     # '게임 시작하기'는 항상 1단계부터
+    g.to_menu()
+    g.menu_index = 2
+    g.menu_activate()
+    assert g.quit_requested
+
+
+def test_menu_and_manual_hit_testing():
+    from main import menu_rects, menu_hit, manual_hit, MANUAL_BTNS, MANUAL_PAGES
+    for i, r in enumerate(menu_rects()):
+        assert menu_hit(r.center) == i
+    assert menu_hit((3, 3)) is None
+    last = len(MANUAL_PAGES) - 1
+    assert manual_hit(MANUAL_BTNS["prev"].center, 0) is None      # 첫 쪽에는 '이전'이 없다
+    assert manual_hit(MANUAL_BTNS["prev"].center, 1) == "prev"
+    assert manual_hit(MANUAL_BTNS["next"].center, last) is None   # 마지막 쪽에는 '다음'이 없다
+    assert manual_hit(MANUAL_BTNS["next"].center, 0) == "next"
+    assert manual_hit(MANUAL_BTNS["back"].center, 1) == "back"
+
+
+def test_menu_and_manual_screens_draw_and_fit():
+    import pygame
+    from main import View, MANUAL_PAGES, WIN_W, WIN_H
+    pygame.init()
+    screen = pygame.display.set_mode((WIN_W, WIN_H))
+    v = View(screen)
+    g = Game(random.Random(2))
+    for idx in range(3):
+        g.menu_index = idx
+        v.draw(g)
+    g.state = "manual"
+    for page, (title, entries) in enumerate(MANUAL_PAGES):
+        g.manual_page = page
+        v.draw(g)
+        # 설명서 글이 아래 버튼 영역(y=640~)을 침범하지 않아야 한다 (draw_manual의 배치 계산과 같은 식)
+        y = 125
+        for icon, head, body in entries:
+            y += 34 + len(v.wrap_text(body, v.body, WIN_W - 160)) * 26 + 20
+        assert y <= 640, (page, y)
+
+
+def test_manual_numbers_match_the_game_rules():
+    """설명서가 말하는 숫자(추격자 수, 아이템 단계)가 실제 규칙과 같아야 한다."""
+    from main import MANUAL_PAGES
+    text = " ".join(body for _, entries in MANUAL_PAGES for _, _, body in entries)
+    assert [stage_params(s)[2] for s in (1, 2, 3, 5, 6, 8, 9)] == [1, 1, 2, 2, 3, 3, 4]
+    assert "1~2단계 1명, 3~5단계 2명, 6~8단계 3명, 9단계부터 4명" in text
+    assert item_kinds(1) == [] and len(item_kinds(2)) == 1 and len(item_kinds(4)) == 2
+    assert "2단계부터 1개, 4단계부터 2개" in text
+    assert f"{PATROL_DETECT}칸 안으로" in text and f"{PATROL_LOSE}칸 넘게" in text
+    assert f"{int(RESPAWN_TIME)}초 뒤" in text
+
+
 def test_place_items_helper_basic():
     g = generate_maze(10, 8, random.Random(3))
     ex = farthest_floor(g, (1, 1))

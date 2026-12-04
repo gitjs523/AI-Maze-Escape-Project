@@ -45,6 +45,64 @@ HUMAN_DELAY = 1.5
 HUMAN_STEP = 0.15
 
 
+MENU_LABELS = ["게임 시작하기", "설명서", "종료"]
+
+# 설명서: 페이지마다 (제목, [(아이콘, 소제목, 설명), ...]). 게임 규칙이 바뀌면 여기도 같이 고칠 것.
+MANUAL_PAGES = [
+    ("조작키", [
+        ("player", "이동", "방향키 또는 W A S D. 모퉁이 직전에 꺾을 방향키를 미리 눌러 두면 0.3초 동안 기억했다가, 꺾을 수 있게 되는 순간 자동으로 꺾습니다."),
+        ("arrow", "화살 발사", "스페이스 또는 F. 마지막으로 누른 방향키 쪽으로 쏩니다. 화살이 있을 때만 쏠 수 있습니다."),
+        ("none", "시작 / 다음 단계 / 다시", "Enter 또는 스페이스. 게임 중 Esc 를 누르면 메뉴로 돌아갑니다."),
+        ("exit", "목표", "초록색 출구에 도착하면 다음 단계로 넘어갑니다. 총 %d단계를 모두 통과하면 전체 탈출 성공!" % FINAL_STAGE),
+    ]),
+    ("추격자 유형", [
+        ("red", "사냥꾼 (빨강)", "항상 플레이어의 위치를 알고, 벽을 돌아 최단 경로로 쫓아옵니다."),
+        ("orange", "순찰형 (주황)", "정해진 구간을 오가다가 %d칸 안으로 들어오면 쫓아옵니다(쫓는 동안은 빨강). %d칸 넘게 벌어지면 포기하고 순찰로 돌아갑니다." % (PATROL_DETECT, PATROL_LOSE)),
+        ("purple", "길목 차단형 (보라)", "플레이어가 가려는 출구 쪽 앞길을 노려 먼저 가서 막습니다. 가까워지면 직접 쫓아옵니다."),
+        ("none", "등장 수", "1~2단계 1명, 3~5단계 2명, 6~8단계 3명, 9단계부터 4명. 닿으면 게임 오버이고, 주황색 선으로 추격 경로를 보여 줍니다."),
+    ]),
+    ("아이템", [
+        ("arrow", "화살", "먹으면 화살 1발(최대 3발). 스페이스로 쏘면 직선으로 날아가 벽에서 멈추고, 맞은 추격자는 쓰러집니다."),
+        ("none", "추격자 재등장", "쓰러진 추격자는 %d초 뒤 플레이어에게서 먼 곳에 다시 나타납니다. 일직선 복도에서 노려 보세요." % int(RESPAWN_TIME)),
+        ("none", "등장 위치", "2단계부터 1개, 4단계부터 2개. 길에서 조금 벗어난 곳에 있어서 먹으려면 돌아가야 합니다."),
+        ("none", "단계마다 초기화", "남은 화살은 다음 단계로 가져가지 않습니다."),
+    ]),
+]
+
+
+def menu_rects():
+    """메뉴 버튼 영역(마우스 클릭 판정과 그리기에 같이 쓴다)."""
+    w, h, gap = 340, 58, 22
+    x = (WIN_W - w) // 2
+    return [pygame.Rect(x, 330 + i * (h + gap), w, h) for i in range(len(MENU_LABELS))]
+
+
+def menu_hit(pos):
+    for i, r in enumerate(menu_rects()):
+        if r.collidepoint(pos):
+            return i
+    return None
+
+
+MANUAL_BTNS = {
+    "prev": pygame.Rect(50, 645, 150, 46),
+    "next": pygame.Rect(WIN_W - 200, 645, 150, 46),
+    "back": pygame.Rect(WIN_W // 2 - 140, 645, 280, 46),
+}
+
+
+def manual_hit(pos, page):
+    """설명서 화면에서 누른 버튼 이름(prev/next/back), 없으면 None. 첫 쪽엔 이전, 마지막 쪽엔 다음 버튼이 없다."""
+    for name, r in MANUAL_BTNS.items():
+        if name == "prev" and page == 0:
+            continue
+        if name == "next" and page == len(MANUAL_PAGES) - 1:
+            continue
+        if r.collidepoint(pos):
+            return name
+    return None
+
+
 def item_kinds(stage):
     """단계별로 미로에 놓이는 아이템. 1단계는 아이템 없이 달리기만, 2단계부터 화살, 4단계부터 화살 2개.
     (아이템은 도움만 되므로 난이도 설계의 공평성 계산에는 영향이 없다.)"""
@@ -117,7 +175,10 @@ class Game:
         self.kills = 0         # 이번 도전에서 처치한 추격자 수
         self.ammo = 0          # 가진 화살 수
         self.facing = (1, 0)   # 바라보는 방향 (화살이 나가는 방향)
-        self.state = "title"  # title / play / clear / win / over
+        self.state = "menu"  # menu / manual / play / clear / win / over
+        self.menu_index = 0      # 메뉴에서 선택된 버튼
+        self.manual_page = 0     # 설명서 쪽 번호
+        self.quit_requested = False  # 메뉴에서 '종료'를 골랐는지
         self.start_stage()
 
     def start_stage(self):
@@ -182,6 +243,25 @@ class Game:
             if ok:
                 return picks
         return []
+
+    def menu_move(self, d):
+        self.menu_index = (self.menu_index + d) % len(MENU_LABELS)
+
+    def menu_activate(self):
+        """선택된 메뉴 버튼 실행: 0 게임 시작 / 1 설명서 / 2 종료."""
+        if self.menu_index == 0:
+            self.restart()
+        elif self.menu_index == 1:
+            self.manual_page = 0
+            self.state = "manual"
+        else:
+            self.quit_requested = True
+
+    def manual_move(self, d):
+        self.manual_page = max(0, min(len(MANUAL_PAGES) - 1, self.manual_page + d))
+
+    def to_menu(self):
+        self.state = "menu"
 
     def next_stage(self):
         self.stage += 1
@@ -379,6 +459,8 @@ class View:
         self.font = pygame.font.Font(name, 22)
         self.big = pygame.font.Font(name, 56)
         self.mid = pygame.font.Font(name, 28)
+        self.head = pygame.font.Font(name, 24)
+        self.body = pygame.font.Font(name, 20)
 
     def text(self, font, msg, color, center):
         img = font.render(msg, True, color)
@@ -434,14 +516,10 @@ class View:
             self.text(self.font, msg, CHASER_C if g.grace <= 0 else TEXT_C, (WIN_W // 2, HUD_H // 2))
             self.draw_effects(g)
 
-        if g.state == "title":
-            self.overlay()
-            self.text(self.big, "AI 추격 미로 탈출", TEXT_C, (WIN_W // 2, 260))
-            self.text(self.mid, "방향키로 이동해 초록색 출구까지 도망치세요", TEXT_C, (WIN_W // 2, 360))
-            self.text(self.mid, "빨간 추격자는 벽을 돌아 최단 경로로 쫓아옵니다", CHASER_C, (WIN_W // 2, 405))
-            self.text(self.font, "노란 화살표를 먹으면 스페이스로 발사 — 맞은 추격자는 쓰러집니다", ITEM_C["arrow"], (WIN_W // 2, 450))
-            self.text(self.font, f"총 {FINAL_STAGE}단계 — 끝까지 탈출해 보세요", TEXT_C, (WIN_W // 2, 495))
-            self.text(self.font, "Enter 로 시작", PATH_C, (WIN_W // 2, 550))
+        if g.state == "menu":
+            self.draw_menu(g)
+        elif g.state == "manual":
+            self.draw_manual(g)
         elif g.state == "clear":
             self.overlay()
             self.text(self.big, f"단계 {g.stage} 탈출 성공!", EXIT_C, (WIN_W // 2, 300))
@@ -451,11 +529,76 @@ class View:
             self.text(self.big, "전체 탈출 성공!", EXIT_C, (WIN_W // 2, 280))
             self.text(self.mid, f"{FINAL_STAGE}개 단계를 모두 통과했습니다", TEXT_C, (WIN_W // 2, 365))
             self.text(self.mid, f"총 걸린 시간  {g.total_time:.1f}초", PATH_C, (WIN_W // 2, 415))
-            self.text(self.font, "Enter 또는 스페이스: 처음부터 다시", TEXT_C, (WIN_W // 2, 500))
+            self.text(self.font, "Enter 또는 스페이스: 처음부터 다시   |   Esc: 메뉴", TEXT_C, (WIN_W // 2, 500))
         elif g.state == "over":
             self.text(self.big, "잡혔다!", CHASER_C, (WIN_W // 2, 300))
             self.text(self.font, f"{g.stage}단계에서 종료  |  주황색 선: 추격자가 따라온 길", TEXT_C, (WIN_W // 2, 370))
-            self.text(self.font, "R 또는 Enter: 1단계부터 다시", PATH_C, (WIN_W // 2, 410))
+            self.text(self.font, "R 또는 Enter: 1단계부터 다시   |   Esc: 메뉴", PATH_C, (WIN_W // 2, 410))
+
+    def draw_button(self, rect, label, selected):
+        pygame.draw.rect(self.screen, (60, 72, 120) if selected else (34, 38, 58), rect, border_radius=10)
+        pygame.draw.rect(self.screen, PATH_C if selected else (70, 76, 104), rect, 3 if selected else 2, border_radius=10)
+        self.text(self.mid, label, TEXT_C if selected else (170, 176, 196), rect.center)
+
+    def draw_menu(self, g):
+        self.overlay()
+        self.overlay()
+        self.text(self.big, "AI 추격 미로 탈출", TEXT_C, (WIN_W // 2, 150))
+        self.text(self.mid, "길을 찾아 쫓아오는 AI를 피해 출구까지 탈출하세요", (170, 190, 230), (WIN_W // 2, 232))
+        for i, (r, label) in enumerate(zip(menu_rects(), MENU_LABELS)):
+            self.draw_button(r, label, i == g.menu_index)
+        self.text(self.body, "위/아래 방향키로 선택,  Enter 로 확인   (마우스 클릭도 가능)", (130, 138, 160), (WIN_W // 2, 650))
+
+    def wrap_text(self, text, font, maxw):
+        """줄바꿈: 되도록 띄어쓰기에서 나누고(한 글자만 다음 줄로 떨어지지 않게), 띄어쓰기가 없으면 글자 단위로 나눈다."""
+        lines, cur = [], ""
+        for ch in text:
+            if cur and font.size(cur + ch)[0] > maxw:
+                cut = cur.rfind(" ")
+                if cut > 0 and len(cur) - cut <= 8:  # 끝에서 8글자 안에 띄어쓰기가 있으면 거기서 나눈다
+                    lines.append(cur[:cut])
+                    cur = cur[cut + 1:] + ch
+                else:
+                    lines.append(cur)
+                    cur = ch.lstrip()
+            else:
+                cur += ch
+        if cur:
+            lines.append(cur)
+        return lines
+
+    def draw_icon(self, kind, c):
+        s = self.screen
+        if kind == "player":
+            pygame.draw.circle(s, PLAYER_C, c, 14)
+        elif kind in ("red", "orange", "purple"):
+            pygame.draw.circle(s, {"red": CHASER_C, "orange": PATROL_C, "purple": AMBUSH_C}[kind], c, 14)
+        elif kind == "exit":
+            pygame.draw.rect(s, EXIT_C, (c[0] - 13, c[1] - 13, 26, 26), border_radius=4)
+        elif kind == "arrow":
+            self.draw_item("arrow", c, 36)
+        else:
+            pygame.draw.circle(s, (90, 96, 124), c, 5)
+
+    def draw_manual(self, g):
+        self.overlay()
+        self.overlay()
+        page = g.manual_page
+        title, entries = MANUAL_PAGES[page]
+        self.text(self.mid, f"설명서 ({page + 1}/{len(MANUAL_PAGES)})   {title}", PATH_C, (WIN_W // 2, 72))
+        y = 125
+        for icon, head, body in entries:
+            self.draw_icon(icon, (70, y + 14))
+            img = self.head.render(head, True, TEXT_C)
+            self.screen.blit(img, (110, y))
+            lines = self.wrap_text(body, self.body, WIN_W - 110 - 50)
+            for i, line in enumerate(lines):
+                self.screen.blit(self.body.render(line, True, (190, 196, 214)), (110, y + 34 + i * 26))
+            y += 34 + len(lines) * 26 + 20
+        for name, label in (("prev", "< 이전"), ("next", "다음 >"), ("back", "메뉴로 돌아가기")):
+            if manual_hit(MANUAL_BTNS[name].center, page) == name:
+                self.draw_button(MANUAL_BTNS[name], label, name == "back")
+        self.text(self.body, "좌/우 방향키로 쪽 넘기기,  Esc 로 메뉴", (130, 138, 160), (WIN_W // 2, 705))
 
     def draw_item(self, kind, c, ts):
         """아이템 도형: 화살 = 노란 화살표(위쪽을 향한 삼각형 머리 + 몸통)."""
@@ -524,21 +667,60 @@ def main():
         for e in pygame.event.get():
             if e.type == pygame.QUIT:
                 running = False
+            elif e.type == pygame.MOUSEMOTION and game.state == "menu":
+                hit = menu_hit(e.pos)
+                if hit is not None:
+                    game.menu_index = hit
+            elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
+                if game.state == "menu":
+                    hit = menu_hit(e.pos)
+                    if hit is not None:
+                        game.menu_index = hit
+                        game.menu_activate()
+                elif game.state == "manual":
+                    btn = manual_hit(e.pos, game.manual_page)
+                    if btn == "prev":
+                        game.manual_move(-1)
+                    elif btn == "next":
+                        game.manual_move(1)
+                    elif btn == "back":
+                        game.to_menu()
             elif e.type == pygame.KEYDOWN:
-                if e.key == pygame.K_ESCAPE:
-                    running = False
+                if game.state == "menu":
+                    if e.key in (pygame.K_UP, pygame.K_w):
+                        game.menu_move(-1)
+                    elif e.key in (pygame.K_DOWN, pygame.K_s):
+                        game.menu_move(1)
+                    elif e.key in (pygame.K_RETURN, pygame.K_SPACE):
+                        game.menu_activate()
+                    elif e.key == pygame.K_ESCAPE:
+                        running = False
+                elif game.state == "manual":
+                    if e.key in (pygame.K_RIGHT, pygame.K_d):
+                        game.manual_move(1)
+                    elif e.key in (pygame.K_LEFT, pygame.K_a):
+                        game.manual_move(-1)
+                    elif e.key in (pygame.K_RETURN, pygame.K_SPACE):
+                        if game.manual_page < len(MANUAL_PAGES) - 1:
+                            game.manual_move(1)
+                        else:
+                            game.to_menu()
+                    elif e.key in (pygame.K_ESCAPE, pygame.K_BACKSPACE):
+                        game.to_menu()
+                elif e.key == pygame.K_ESCAPE:
+                    game.to_menu()
                 elif e.key in KEY_DIRS:
                     buf.keydown(e.key)
                     game.face(KEY_DIRS[e.key])
                 elif e.key in (pygame.K_SPACE, pygame.K_f) and game.state == "play":
                     game.fire()
                 elif e.key in (pygame.K_RETURN, pygame.K_SPACE, pygame.K_r):
-                    if game.state == "title" and e.key != pygame.K_r:
-                        game.state = "play"
-                    elif game.state == "clear" and e.key != pygame.K_r:
+                    if game.state == "clear" and e.key != pygame.K_r:
                         game.next_stage()
                     elif game.state in ("over", "win"):
                         game.restart()
+        if game.quit_requested:
+            running = False
         buf.tick(dt)
         game.update(dt, buf.candidates(pygame.key.get_pressed()))
         buf.moved(game.last_move_dir)
