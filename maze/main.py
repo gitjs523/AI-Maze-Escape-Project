@@ -79,7 +79,7 @@ MENU_LABELS = ["게임 시작하기", "설명서", "종료"]
 MANUAL_PAGES = [
     ("조작키", [
         ("player", "이동", "방향키 또는 W A S D. 모퉁이 직전에 꺾을 방향키를 미리 눌러 두면 0.3초 동안 기억했다가, 꺾을 수 있게 되는 순간 자동으로 꺾습니다."),
-        ("arrow", "화살 발사", "스페이스 또는 F. 마지막으로 누른 방향키 쪽으로 쏩니다. 화살이 있을 때만 쏠 수 있습니다."),
+        ("arrow", "화살 발사", "N 키. 마지막으로 누른 방향키 쪽으로 쏩니다. 화살이 있을 때만 쏠 수 있습니다."),
         ("none", "시작 / 다음 단계 / 다시", "Enter 또는 스페이스. 게임 중 Esc 를 누르면 메뉴로 돌아갑니다."),
         ("exit", "목표", "초록색 출구에 도착하면 다음 단계로 넘어갑니다. 총 %d단계를 모두 통과하면 전체 탈출 성공!" % FINAL_STAGE),
     ]),
@@ -90,7 +90,7 @@ MANUAL_PAGES = [
         ("none", "등장 수", "1~2단계 1명, 3~5단계 2명, 6~8단계 3명, 9단계부터 4명. 닿으면 게임 오버이고, 주황색 선으로 추격 경로를 보여 줍니다."),
     ]),
     ("아이템", [
-        ("arrow", "화살", "먹으면 화살 1발(최대 3발). 스페이스로 쏘면 꼬리를 남기며 직선으로 날아가 벽에서 불꽃과 함께 멈추고, 맞은 추격자는 쓰러집니다."),
+        ("arrow", "화살", "먹으면 화살 1발(최대 3발). N 키로 쏘면 꼬리를 남기며 직선으로 날아가 벽에서 불꽃과 함께 멈추고, 맞은 추격자는 쓰러집니다."),
         ("none", "추격자 재등장", "쓰러진 추격자는 %d초 뒤 플레이어에게서 먼 곳에 다시 나타납니다. 일직선 복도에서 노려 보세요." % int(RESPAWN_TIME)),
         ("shield", "방패", "%d단계부터 나옵니다. 먹으면 하늘색 고리가 생기고, 추격자에게 닿아도 한 번은 막아 줍니다. 깨진 뒤 %.1f초는 잡히지 않으니 그 사이에 도망치세요." % (SHIELD_FROM, SHIELD_GRACE)),
         ("none", "등장 위치", "화살은 2단계부터 1개, 4단계부터 2개. 길에서 조금 벗어난 곳에 있어서 먹으려면 돌아가야 합니다. 먹은 화살·방패는 약 %d초 뒤 먼 곳에 다시 나타납니다. 남은 아이템은 다음 단계로 가져가지 않습니다." % int(ITEM_RESPAWN_TIME)),
@@ -874,7 +874,7 @@ class View:
         for i, (r, label) in enumerate(zip(menu_rects(), MENU_LABELS)):
             self.draw_button(r, label, i == g.menu_index)
         self.text(self.body, record_line(g.records), (170, 190, 230), (WIN_W // 2, 582))
-        self.text(self.body, "게임 조작:  이동 = 방향키 / W A S D   |   무기 발사 = 스페이스 / F   |   Esc = 메뉴", (255, 220, 120), (WIN_W // 2, 616))
+        self.text(self.body, "게임 조작:  이동 = 방향키 / W A S D   |   화살 = N   |   Esc = 메뉴", (255, 220, 120), (WIN_W // 2, 616))
         self.text(self.body, "위/아래 방향키로 선택,  Enter 로 확인   (마우스 클릭도 가능)", (130, 138, 160), (WIN_W // 2, 650))
 
     def wrap_text(self, text, font, maxw):
@@ -1116,7 +1116,7 @@ class View:
     def draw_effects(self, g):
         """위쪽 정보줄에 가진 화살 수를 표시한다."""
         if g.ammo > 0:
-            self.text(self.font, f"화살 {g.ammo}발", ITEM_C["arrow"], (700, HUD_H // 2))
+            self.text(self.font, f"화살(N) {g.ammo}발", ITEM_C["arrow"], (700, HUD_H // 2))
         if g.shield:
             self.text(self.font, "방패", ITEM_C["shield"], (790, HUD_H // 2))
         if g.key_total:
@@ -1233,7 +1233,7 @@ def main():
                 elif e.key in KEY_DIRS:
                     buf.keydown(e.key)
                     game.face(KEY_DIRS[e.key])
-                elif e.key in (pygame.K_SPACE, pygame.K_f) and game.state == "play":
+                elif e.key == pygame.K_n and game.state == "play":
                     game.fire()
                 elif e.key in (pygame.K_RETURN, pygame.K_SPACE, pygame.K_r):
                     if game.state == "clear" and e.key != pygame.K_r:
