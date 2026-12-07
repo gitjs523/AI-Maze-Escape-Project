@@ -17,6 +17,11 @@ HUD_H = 48
 BG = (18, 20, 28)
 WALL_C = (52, 58, 84)
 FLOOR_C = (30, 34, 48)
+FLOOR_ALT_C = (34, 38, 54)   # 바닥 체크무늬의 다른 쪽
+WALL_TOP_C = (92, 102, 148)  # 벽 윗면(밝게)
+WALL_SIDE_C = (36, 40, 64)   # 벽 앞면(어둡게)
+WALL_EDGE_C = (24, 27, 44)   # 윗면과 앞면 사이 선
+WALL_LIGHT_C = (138, 150, 200)  # 윗면 위쪽 모서리 하이라이트
 PLAYER_C = (90, 200, 255)
 CHASER_C = (255, 90, 90)
 PATROL_C = (255, 160, 60)  # 순찰형 추격자(아직 플레이어를 못 찾았을 때)
@@ -631,10 +636,61 @@ class View:
         self.mid = pygame.font.Font(name, 28)
         self.head = pygame.font.Font(name, 24)
         self.body = pygame.font.Font(name, 20)
+        self._maze_cache = None  # (grid, 칸 크기, Surface)
 
     def text(self, font, msg, color, center):
         img = font.render(msg, True, color)
         self.screen.blit(img, img.get_rect(center=center))
+
+    def maze_surface(self, grid, ts):
+        """벽·바닥 그림(2.5D)을 Surface 하나로 만들어 둔다. 같은 미로·칸 크기면 다시 그리지 않는다."""
+        if self._maze_cache is not None and self._maze_cache[0] is grid and self._maze_cache[1] == ts:
+            return self._maze_cache[2]
+        rows, cols = len(grid), len(grid[0])
+        surf = pygame.Surface((ts * cols, ts * rows), pygame.SRCALPHA)
+        h = max(4, int(ts * 0.3))  # 벽 옆면(앞면)의 높이
+
+        def wall(x, y):
+            return 0 <= y < rows and 0 <= x < cols and grid[y][x]
+
+        def strip(w, hh, vertical, alpha):  # 한쪽이 진하고 반대쪽으로 옅어지는 그림자 띠
+            st = pygame.Surface((w, hh), pygame.SRCALPHA)
+            n = hh if vertical else w
+            for i in range(n):
+                a = int(alpha * (1 - i / n) ** 1.5)
+                if vertical:
+                    pygame.draw.line(st, (0, 0, 0, a), (0, i), (w, i))
+                else:
+                    pygame.draw.line(st, (0, 0, 0, a), (i, 0), (i, hh))
+            return st
+
+        shadow_s = strip(ts, int(h * 1.1), True, 130)    # 벽 앞면 아래쪽 바닥에 드리운 그림자
+        shadow_e = strip(int(h * 0.7), ts, False, 90)    # 왼쪽 벽 옆 바닥의 옅은 그림자
+        for y in range(rows):
+            for x in range(cols):
+                px, py = x * ts, y * ts
+                if grid[y][x]:
+                    continue
+                pygame.draw.rect(surf, FLOOR_C if (x + y) % 2 == 0 else FLOOR_ALT_C, (px, py, ts, ts))
+                if wall(x, y - 1):
+                    surf.blit(shadow_s, (px, py))
+                if wall(x - 1, y):
+                    surf.blit(shadow_e, (px, py))
+        for y in range(rows):
+            for x in range(cols):
+                if not grid[y][x]:
+                    continue
+                px, py = x * ts, y * ts
+                if wall(x, y + 1):  # 아래도 벽이면 윗면이 칸 전체
+                    pygame.draw.rect(surf, WALL_TOP_C, (px, py, ts, ts))
+                else:               # 아래가 길이면 윗면 + 어두운 앞면
+                    pygame.draw.rect(surf, WALL_TOP_C, (px, py, ts, ts - h))
+                    pygame.draw.rect(surf, WALL_SIDE_C, (px, py + ts - h, ts, h))
+                    pygame.draw.line(surf, WALL_EDGE_C, (px, py + ts - h), (px + ts - 1, py + ts - h))
+                if not wall(x, y - 1):  # 위가 길이면 윗면 위쪽 모서리를 밝게
+                    pygame.draw.line(surf, WALL_LIGHT_C, (px, py), (px + ts - 1, py), 2)
+        self._maze_cache = (grid, ts, surf)
+        return surf
 
     def draw(self, g):
         s = self.screen
@@ -647,9 +703,7 @@ class View:
         def center(p):
             return (ox + (p[0] + 0.5) * ts, oy + (p[1] + 0.5) * ts)
 
-        for y, row in enumerate(g.grid):
-            for x, v in enumerate(row):
-                pygame.draw.rect(s, WALL_C if v else FLOOR_C, (ox + x * ts, oy + y * ts, ts, ts))
+        s.blit(self.maze_surface(g.grid, ts), (ox, oy))  # 벽·바닥은 단계마다 한 번만 그려 두고 재사용
 
         ex, ey = center(g.exit)
         if g.exit_open():
