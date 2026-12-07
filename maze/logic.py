@@ -268,3 +268,80 @@ def place_items(grid, route, blocked, kinds, rng, detour=(2, 10), spacing=6):
                 picks.append((kind, rng.choice(cands)))
                 break
     return picks
+
+
+# ---------------------------------------------------------------- 순찰형(주황): 쫓지 않고 정해진 길만 오가는 적
+
+def patrol_index(length, k):
+    """순찰 경로(타일 length개)를 끝에서 되돌아 오가는 순찰자가 k걸음 뒤에 서 있는 칸의 번호."""
+    last = length - 1
+    if last <= 0:
+        return 0
+    m = k % (2 * last)
+    return m if m <= last else 2 * last - m
+
+
+def patrol_steps_at(t, grace, step):
+    """시각 t(초)까지 순찰자가 움직인 걸음 수: 추격자는 grace초 뒤에 첫 걸음을 떼고 그 뒤 step초마다 한 걸음."""
+    return 0 if t < grace else int((t - grace) // step) + 1
+
+
+def route_delay(walk, patrol_paths, human_step, human_delay, chaser_step, grace, max_time=240.0, margin=0.06):
+    """순찰자들이 정해진 길을 오가는 동안, 보통 사람이 walk(시작→…→출구 순서의 칸 목록)를 따라가며
+    순찰자와 같은 칸에 서지 않으려고 '기다려야 하는' 시간(초)을 구한다. 끝까지 못 가면 None.
+
+    사람은 human_delay초 뒤부터 human_step초마다 '앞으로 한 칸 / 제자리' 중 하나를 고를 수 있고(뒤로는 안 감, 보수적인 계산),
+    순찰자는 위 규칙대로 움직인다. 순찰자가 각 칸을 차지하는 시간은 앞뒤 margin초씩 넉넉히 잡아 아슬아슬한 겹침도 막는다.
+    """
+    n = len(walk)
+    if n <= 1 or not patrol_paths:
+        return 0.0
+    quant = 0.02
+    occ = {}   # 시각 번호 -> 그때 순찰자들이 (여유 포함) 차지하는 칸 집합
+
+    def occupied(q):
+        s = occ.get(q)
+        if s is None:
+            s = set()
+            for dq in (-round(margin / quant), 0, round(margin / quant)):
+                t = max(0.0, (q + dq) * quant)
+                k = patrol_steps_at(t, grace, chaser_step)
+                for path in patrol_paths:
+                    s.add(path[patrol_index(len(path), k)])
+            occ[q] = s
+        return s
+
+    per_slot = max(1, round(human_step / quant))
+    sample = list(range(0, per_slot + 1, 3 if per_slot > 3 else 1))
+    slot_occ = {}   # 슬롯 시작 시각 번호 -> 그 슬롯 동안 순찰자가 차지하는 칸들의 합집합
+
+    def occupied_in_slot(q0):
+        u = slot_occ.get(q0)
+        if u is None:
+            u = set()
+            for j in sample:
+                u |= occupied(q0 + j)
+            slot_occ[q0] = u
+        return u
+
+    reach = {0}
+    slot = 0
+    arrive = n - 2   # 쉬지 않고 가면 슬롯 n-2에서 마지막 칸에 도착
+    max_slots = int(max_time / human_step)
+    while slot <= max_slots:
+        q0 = round((human_delay + slot * human_step) / quant)
+        nxt = set()
+        occ_slot = occupied_in_slot(q0)
+        for i in reach:
+            for ni in (i, i + 1):
+                if ni >= n or ni in nxt:
+                    continue
+                if walk[ni] not in occ_slot:
+                    nxt.add(ni)
+        if not nxt:
+            return None
+        if n - 1 in nxt:
+            return max(0, slot - arrive) * human_step
+        reach = nxt
+        slot += 1
+    return None

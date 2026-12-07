@@ -9,7 +9,7 @@ import pygame
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import records
 import sound
-from logic import (chain_route, route_nodes, astar, bfs_distances, chaser_slack_map, farthest_floor, generate_maze, is_floor,
+from logic import (route_delay, chain_route, route_nodes, astar, bfs_distances, chaser_slack_map, farthest_floor, generate_maze, is_floor,
                    neighbors, place_items)
 
 WIN_W, WIN_H = 960, 720
@@ -26,7 +26,7 @@ WALL_EDGE_C = (24, 27, 44)   # 윗면과 앞면 사이 선
 WALL_LIGHT_C = (138, 150, 200)  # 윗면 위쪽 모서리 하이라이트
 PLAYER_C = (90, 200, 255)
 CHASER_C = (255, 90, 90)
-PATROL_C = (255, 160, 60)  # 순찰형 추격자(아직 플레이어를 못 찾았을 때)
+PATROL_C = (255, 160, 60)  # 순찰형(쫓지 않고 정해진 길만 오간다)
 GUARD_C = (190, 110, 255)  # 길목 차단형 추격자(길목을 막고 선 중)
 EXIT_C = (90, 230, 130)
 PATH_C = (255, 180, 80)
@@ -55,23 +55,26 @@ BOMB_SPEED = 13.0    # 폭탄이 날아가는 속도(칸/초)
 BOMB_RANGE = 8       # 폭탄 사거리(칸): 이만큼 날아가면 그 자리에서 터진다
 BOMB_RADIUS = 2      # 폭발 범위: 터진 칸에서 '걸어서' 이 칸 안(벽 너머는 제외)의 추격자는 모두 쓰러진다
 BOMB_BLAST_TIME = 0.6  # 폭발 연출이 화면에 남는 시간(초)
-PATROL_DETECT = 8    # 순찰형 추격자가 플레이어를 발견하는 거리(걸어서 칸 수)
-PATROL_LOSE = 14     # 쫓다가 이 거리보다 멀어지면 놓치고 순찰로 돌아감
-PATROL_LEN = (8, 14)  # 순찰 구간 길이(두 지점 사이 걸어서 칸 수)
+PATROL_LEN = (6, 12)      # 순찰 구간 길이(두 지점 사이 걸어서 칸 수). 순찰형(주황)은 쫓지 않고 이 길만 오간다
+PATROL_START_MIN = 7      # 순찰 길의 모든 칸은 시작점에서 걸어서 이만큼 이상 떨어진다(출발하자마자 마주치지 않게)
+PATROL_EXIT_MIN = 3       # 출구에서도 이만큼 이상 떨어진다
+PATROL_CROSS_MAX = 3      # 순찰 길이 '지나가야 하는 길'과 겹쳐도 되는 칸 수(건널목 정도만): 길을 통째로 막지 못하게
+PATROL_MAX_DELAY = 1.2    # 순찰자를 피해 기다려야 하는 시간이 이보다 길면 그 배치는 버린다(초)
+PATROL_RESPAWN_CLEAR = 5  # 처치된 순찰형은 플레이어가 순찰 길에서 걸어서 이만큼 이상 떨어졌을 때 제자리에서 다시 나온다
+PATROL_TRIES = 14         # 순찰 길 후보를 만들어 보는 횟수(순찰자 한 명당)
 def is_night(stage):
     """짝수 단계는 밤(손전등 시야), 홀수 단계는 낮. 밤에는 빛이 닿는 범위 밖의 추격자가 보이지 않는다."""
     return stage % 2 == 0
 
 
 def flash_radius(stage):
-    """밤 단계에서 손전등이 비추는 반경(칸): 2단계 8칸에서 시작해 단계가 오를수록 좁아져 10단계 6칸.
-    (순찰형·길목 차단형이 쫓기 시작하는 거리 8·6칸과 비슷하게 맞춤)"""
+    """밤 단계에서 손전등이 비추는 반경(칸): 2단계 8칸에서 시작해 단계가 오를수록 좁아져 10단계 6칸."""
     return max(6.0, 8.5 - 0.25 * stage)
 
 
-GUARD_DETECT = 6     # 길목 차단형이 자리를 박차고 쫓아오는 거리(걸어서 칸 수)
+GUARD_DETECT = 6    # 길목 차단형이 자리를 박차고 쫓아오는 거리(걸어서 칸 수)
 GUARD_LOSE = 12      # 쫓다가 이 거리보다 멀어지면 포기하고 자기 자리로 돌아감
-ROLE_ORDER = ("hunter", "patrol", "guard", "patrol")  # 추격자가 여럿일 때 앞에서부터 맡는 역할
+ROLE_ORDER = ("hunter", "guard")  # 쫓아오는 적이 여럿일 때 앞에서부터 맡는 역할(순찰형은 따로, patrol_count만큼)
 REF_PLAYER_STEP = 0.11  # 추격자 속도표를 만들 때 기준으로 삼은 플레이어 속도 (아래 stage_params 참고)
 
 # 보통 사람 기준: 판을 보고 정하느라 1.5초 뒤에 움직이기 시작하고, 플레이어 최대 속도보다 조금 느리게(칸당 0.15초) 간다.
@@ -93,9 +96,9 @@ MANUAL_PAGES = [
     ]),
     ("추격자 유형", [
         ("red", "사냥꾼 (빨강)", "항상 플레이어의 위치를 알고, 벽을 돌아 최단 경로로 쫓아옵니다."),
-        ("orange", "순찰형 (주황)", "정해진 구간을 오가다가 %d칸 안으로 들어오면 쫓아옵니다(쫓는 동안은 빨강). %d칸 넘게 벌어지면 포기하고 순찰로 돌아갑니다." % (PATROL_DETECT, PATROL_LOSE)),
+        ("orange", "순찰형 (주황)", "쫓아오지 않고, 정해진 길만 끝까지 갔다가 되돌아오기를 계속합니다. 가까이 가도 모르는 척하지만 닿으면 잡히니, 길목에서 기다렸다가 지나간 틈에 몰래 건너세요. 점점 많아집니다."),
         ("purple", "길목 차단형 (보라)", "한 길목을 막고 서서 움직이지 않다가, %d칸 안으로 들어오면 쫓아옵니다(쫓는 동안은 빨강). %d칸 넘게 벌어지면 포기하고 자기 자리로 돌아갑니다." % (GUARD_DETECT, GUARD_LOSE)),
-        ("none", "등장 수", "1~2단계 1명, 3~5단계 2명, 6~8단계 3명, 9단계부터 4명. 닿으면 게임 오버이고, 주황색 선으로 추격 경로를 보여 줍니다."),
+        ("none", "등장 수", "쫓아오는 적(빨강·보라)은 1~5단계 1명, 6단계부터 2명. 주황은 1~2단계 1명, 3~4단계 2명, 5~6단계 3명, 7~8단계 4명, 9단계부터 5명. 닿으면 게임 오버이고, 쫓아온 길을 선으로 보여 줍니다."),
     ]),
     ("아이템", [
         ("arrow", "화살", "먹으면 화살 1발(최대 3발). N 키로 쏘면 꼬리를 남기며 직선으로 날아가 벽에서 불꽃과 함께 멈추고, 맞은 추격자는 쓰러집니다."),
@@ -216,11 +219,16 @@ KEY_DIRS = {
 }
 
 
+def patrol_count(stage):
+    """순찰형(주황) 수: 1~2단계 1명, 3~4단계 2명, 5~6단계 3명, 7~8단계 4명, 9단계부터 5명."""
+    return min(5, (stage + 1) // 2)
+
+
 def stage_params(stage):
     """단계별 미로 크기, 추격자 수와 한 칸 이동 시간."""
     cw = min(8 + 2 * (stage - 1), 28)
     ch = min(6 + (stage - 1), 18)
-    chasers = 1 if stage < 3 else 2 if stage < 6 else 3 if stage < 9 else 4
+    chasers = 1 if stage < 6 else 2   # 쫓아오는 적(사냥꾼, 6단계부터 길목 차단형 추가). 순찰형은 patrol_count
     # 추격자 속도는 플레이어 속도에 비례시킨다: 플레이어를 늦추거나 빠르게 해도
     # '추격자가 플레이어보다 몇 배 느린가'(따돌릴 수 있는 정도)는 그대로 유지된다.
     step = max(0.15, 0.30 - 0.02 * (stage - 1)) * PLAYER_STEP / REF_PLAYER_STEP
@@ -235,10 +243,11 @@ class Mover:
         self.prev = pos
         self.t = 1.0  # 0~1, 1이면 도착 완료
         self.trail = [pos]  # 지나온 칸 기록 (게임 오버 때 추격 경로로 보여 줌)
-        self.role = "hunter"   # hunter: 항상 플레이어 위치를 알고 쫓음 / patrol: 구간을 순찰하다가 가까워지면 쫓음
-        self.waypoints = None  # 순찰형: 순찰하는 두 지점
-        self.widx = 1          # 순찰형: 지금 향하는 지점 번호
-        self.chasing = False   # 순찰형·길목 차단형: 플레이어를 쫓는 중인지
+        self.role = "hunter"   # hunter: 항상 플레이어 위치를 알고 쫓음 / patrol: 정해진 길만 오감(쫓지 않음) / guard: 자리를 지키다 가까우면 쫓음
+        self.patrol_path = None  # 순찰형: 오가는 길(칸 목록, 양 끝에서 되돌아옴)
+        self.pidx = 0            # 순찰형: 길 위에서 지금 서 있는 번호
+        self.pdir = 1            # 순찰형: 가는 방향(+1/-1)
+        self.chasing = False   # 길목 차단형: 플레이어를 쫓는 중인지
         self.post = None       # 길목 차단형: 지키는 자리
 
     def move_to(self, pos):
@@ -286,14 +295,19 @@ class Game:
         단계가 오를수록 여유가 줄어들도록 추격자를 '여유 시간 범위'에 맞는 칸에 놓는다."""
         cw, ch, n_chasers, self.chaser_step = stage_params(self.stage)
         lo, hi = slack_window(self.stage)
+        n_patrol = patrol_count(self.stage)
         start = (1, 1)
         picks, fallback = [], None
         protect = 0
+        patrols, p_delay = [], 0.0
         for attempt in range(60):  # 판 자체를 다시 만드는 횟수
             self.grid = generate_maze(cw, ch, self.rng)
             self._reach = {}   # 이 미로에서 칸별 걸어서 거리 계산 결과 (pick_spread가 같은 계산을 반복하지 않게)
             self.exit = farthest_floor(self.grid, start)
             key_tiles = self.pick_keys(start, self.exit, stage_keys(self.stage))
+            # 순찰형(주황)의 길을 먼저 정한다: 쫓지는 않지만 길을 건널 때 기다려야 할 수 있어, 그 시간만큼 추격자 배치의 여유를 더 둔다
+            patrols, p_delay = self.plan_patrols(start, self.exit, key_tiles, n_patrol)
+            p_tiles = {q for path in patrols for q in path}
             base_len = len(route_nodes(self.grid, start, self.exit))  # 열쇠로 길어진 경로가 아니라 출구까지의 기본 경로 기준
             min_sep = max(10, int(0.7 * base_len / n_chasers))  # 추격자끼리는 경로 길이를 n등분한 만큼 이상 떨어져 출발
             # 열쇠를 거치는 경로를 '될 수 있는 만큼 길게' 공평하게 만든다: 경로가 길수록 추격자가 먼저 가서 막을 수 있는 칸이
@@ -304,8 +318,8 @@ class Game:
             lowest = len(key_tiles) if attempt < full_tries else 0
             for protect in range(len(key_tiles), lowest - 1, -1):
                 slack, route = chaser_slack_map(self.grid, start, self.exit, HUMAN_STEP,
-                                                self.chaser_step, GRACE, HUMAN_DELAY, via=key_tiles[:protect])
-                off_route = [p for p in slack if p not in route]
+                                                self.chaser_step, GRACE, HUMAN_DELAY + p_delay, via=key_tiles[:protect])
+                off_route = [p for p in slack if p not in route and p not in p_tiles]
                 spots = [p for p in off_route if lo <= slack[p] <= hi]
                 picks = self.pick_spread(spots, n_chasers, min_sep)
                 if picks:
@@ -316,19 +330,22 @@ class Game:
                 safe_enough = [p for p in off_route if slack[p] >= lo]
                 fp = self.pick_spread(safe_enough, n_chasers, min_sep // 2)
                 if fp:
-                    fallback = (self.grid, self.exit, key_tiles, fp, route)  # (이 경우 보장 구간은 0으로 본다)
+                    fallback = (self.grid, self.exit, key_tiles, fp, route, patrols, p_delay)  # (이 경우 보장 구간은 0으로 본다)
         if not picks:
             protect = 0
             if fallback:
-                self.grid, self.exit, key_tiles, picks, route = fallback
+                self.grid, self.exit, key_tiles, picks, route, patrols, p_delay = fallback
             else:
                 picks = sorted(off_route, key=lambda p: -slack[p])[:n_chasers]
         self.player = Mover(start)
         self.chasers = [Mover(p) for p in picks]
-        for i, c in enumerate(self.chasers):  # 역할 배정: 사냥꾼, 순찰형, 길목 차단형, 순찰형
+        for i, c in enumerate(self.chasers):  # 역할 배정: 사냥꾼, 길목 차단형
             self.assign_role(c, ROLE_ORDER[i % len(ROLE_ORDER)])
+        self.chasers += [self.new_patroller(path) for path in patrols]   # 순찰형(주황): 쫓지 않고 정해진 길만 오간다
+        self.patrol_paths = [list(path) for path in patrols]
+        self.patrol_delay = p_delay   # 순찰자를 피해 기다려야 할 수 있는 시간(초): 추격자 배치의 여유에 이미 반영됨
         route_tiles = set(chain_route(self.grid, [start, *key_tiles, self.exit]))   # 아이템은 열쇠를 거치는 전체 경로에서 벗어난 곳에
-        blocked = set(picks) | {start, self.exit} | set(key_tiles)
+        blocked = set(picks) | {start, self.exit} | set(key_tiles) | {q for path in patrols for q in path}
         self.items = [Item(k, p) for k, p in
                       place_items(self.grid, route_tiles, blocked, item_kinds(self.stage), self.rng)]
         self.items += [Item("key", p) for p in key_tiles]   # 열쇠: 모두 모아야 출구가 열린다
@@ -348,6 +365,7 @@ class Game:
         self.facing = (1, 0)
         self.respawns = []  # 처치된 추격자가 다시 나타나기까지 남은 시간(초) 목록
         self.respawn_roles = []  # 위 목록과 같은 순서의 역할(되살아날 때 같은 역할로)
+        self.respawn_paths = []  # 위 목록과 같은 순서의 순찰 길(순찰형이 아니면 None)
         self.player_timer = 0.0
         self.chaser_timer = 0.0
         self.grace = GRACE
@@ -615,23 +633,81 @@ class Game:
                 if math.hypot(c.draw_pos()[0] - px, c.draw_pos()[1] - py) <= flash_radius(self.stage)]
 
     def assign_role(self, c, role):
-        if role == "patrol":
-            self.make_patrol(c)
-        elif role == "guard":
+        if role == "guard":
             c.role = "guard"
             c.post = c.pos       # 지키는 자리
             c.chasing = False
 
-    def make_patrol(self, c):
-        """c를 순찰형으로 만든다: 지금 있는 곳과, 걸어서 8~14칸 떨어진 곳 사이를 오간다."""
-        dist = bfs_distances(self.grid, c.pos)
-        cands = [p for p, d in dist.items() if PATROL_LEN[0] <= d <= PATROL_LEN[1]]
-        if not cands:
-            return  # 너무 좁은 곳이면 사냥꾼으로 둔다
+    def new_patroller(self, path):
+        """순찰형(주황): path의 처음 칸에서 출발해 끝까지 갔다가 되돌아오기를 반복한다. 플레이어를 쫓지 않는다."""
+        c = Mover(path[0])
         c.role = "patrol"
-        c.waypoints = (c.pos, self.rng.choice(cands))
-        c.widx = 1
-        c.chasing = False
+        c.patrol_path = list(path)
+        return c
+
+    def plan_patrols(self, start, goal, key_tiles, count):
+        """순찰형 count명의 순찰 길을 정한다. 돌려주는 값: (길 목록, 그 길들 때문에 사람이 기다려야 하는 시간).
+
+        순찰 길은 시작·출구에서 떨어져 있고, 플레이어가 지나가야 하는 길(열쇠를 거치는 경로)과는 건널목(PATROL_CROSS_MAX칸)까지만 겹친다.
+        그리고 '순찰자 움직임을 시뮬레이션해서' 보통 사람이 기다려 가며 끝까지 갈 수 있는지(route_delay), 기다림이 PATROL_MAX_DELAY초
+        이하인지 확인한 길만 쓴다. 조건에 맞는 길을 못 찾으면 그만큼 적게 둔다."""
+        if count <= 0:
+            return [], 0.0
+        grid = self.grid
+        pts = [start, *key_tiles, goal]
+        walk = [start]
+        for a, b in zip(pts, pts[1:]):
+            walk += astar(grid, a, b)[1:]
+        route = set(chain_route(grid, pts)) | set(walk)
+
+        def bfs(p):
+            r = self._reach.get(p)
+            if r is None:
+                r = self._reach[p] = bfs_distances(grid, p)
+            return r
+
+        def near(a, limit):
+            """a에서 걸어서 limit칸 이내인 칸들의 거리(전체 BFS보다 훨씬 빠르다)."""
+            seen, frontier = {a: 0}, [a]
+            for d in range(1, limit + 1):
+                nxt = []
+                for cur in frontier:
+                    for n in neighbors(grid, cur):
+                        if n not in seen:
+                            seen[n] = d
+                            nxt.append(n)
+                frontier = nxt
+            return seen
+
+        d_start, d_goal = bfs(start), bfs(goal)
+        ok = lambda q: d_start.get(q, 0) >= PATROL_START_MIN and d_goal.get(q, 1 << 30) >= PATROL_EXIT_MIN
+        floor = [q for q in d_start if ok(q)]
+        paths, delay = [], 0.0
+        for _ in range(count):
+            if not floor:
+                break
+            used = {q for path in paths for q in path}
+            cands = []
+            for _try in range(PATROL_TRIES):
+                a = self.rng.choice(floor)
+                ends = [q for q, d in near(a, PATROL_LEN[1]).items() if d >= PATROL_LEN[0] and ok(q)]
+                if not ends:
+                    continue
+                path = astar(grid, a, self.rng.choice(ends))
+                if not path or not all(ok(q) for q in path):
+                    continue
+                cross = sum(1 for q in path if q in route)
+                if cross > PATROL_CROSS_MAX or len(used & set(path)) > 2:
+                    continue
+                cands.append((0 if cross else 1, self.rng.random(), path))   # 건널목이 있는 길(마주칠 일이 있는 길)을 먼저
+            cands.sort(key=lambda c: c[:2])
+            for _, _, path in cands[:6]:
+                d = route_delay(walk, paths + [path], HUMAN_STEP, HUMAN_DELAY, self.chaser_step, GRACE)
+                if d is not None and d <= PATROL_MAX_DELAY:
+                    paths.append(path)
+                    delay = d
+                    break
+        return paths, delay
 
     def kill_chaser(self, c):
         self.chasers.remove(c)
@@ -639,32 +715,32 @@ class Game:
         self.kills += 1
         self.respawns.append(RESPAWN_TIME)
         self.respawn_roles.append(c.role)
+        self.respawn_paths.append(c.patrol_path)
 
     def chaser_next_tile(self, c):
-        """추격자 c가 이번 칸에 갈 곳. 사냥꾼은 항상 플레이어 쪽 최단 경로, 순찰형은 순찰하다 발견하면 추격."""
+        """적 c가 이번 칸에 갈 곳. 사냥꾼은 항상 플레이어 쪽 최단 경로, 길목 차단형은 자리를 지키다 가까우면 추격,
+        순찰형은 플레이어와 상관없이 정해진 길을 끝까지 갔다가 되돌아온다."""
+        if c.role == "patrol":
+            path = c.patrol_path
+            if not path or len(path) < 2:
+                return None
+            ni = c.pidx + c.pdir
+            if ni < 0 or ni >= len(path):
+                c.pdir = -c.pdir
+                ni = c.pidx + c.pdir
+            c.pidx = ni
+            return path[ni]
         path = astar(self.grid, c.pos, self.player.pos)
         if c.role == "hunter":
             return path[1] if path and len(path) > 1 else None
         d = len(path) - 1 if path else 1 << 30
-        if c.role == "guard":  # 자리를 지키다가 가까이 오면 쫓고, 멀어지면 포기하고 돌아감
-            if not c.chasing and d <= GUARD_DETECT:
-                c.chasing = True
-            elif c.chasing and d > GUARD_LOSE:
-                c.chasing = False
-            if c.chasing:
-                return path[1] if path and len(path) > 1 else None
-            back = astar(self.grid, c.pos, c.post)
-            return back[1] if back and len(back) > 1 else None
-        if not c.chasing and d <= PATROL_DETECT:
+        if not c.chasing and d <= GUARD_DETECT:  # 길목 차단형: 자리를 지키다가 가까이 오면 쫓고, 멀어지면 포기하고 돌아감
             c.chasing = True
-        elif c.chasing and d > PATROL_LOSE:
+        elif c.chasing and d > GUARD_LOSE:
             c.chasing = False
-            c.widx = 0 if c.waypoints[0] != c.pos else 1  # 놓치면 가까운 순찰 지점부터 다시
         if c.chasing:
             return path[1] if path and len(path) > 1 else None
-        if c.pos == c.waypoints[c.widx]:
-            c.widx ^= 1
-        back = astar(self.grid, c.pos, c.waypoints[c.widx])
+        back = astar(self.grid, c.pos, c.post)
         return back[1] if back and len(back) > 1 else None
 
     def resolve_collisions(self):
@@ -681,8 +757,14 @@ class Game:
             return True
         return False
 
-    def spawn_chaser(self, role="hunter"):
-        """처치된 추격자를 플레이어에게서 먼 곳(걸어서 20칸 이상, 가능하면 미로의 먼 쪽)에 다시 내보낸다."""
+    def spawn_chaser(self, role="hunter", path=None):
+        """처치된 적을 다시 내보낸다. 순찰형은 원래 순찰 길의 처음 칸에서, 나머지는 플레이어에게서 먼 곳(걸어서 20칸 이상,
+        가능하면 미로의 먼 쪽)에서."""
+        if role == "patrol" and path:
+            self.chasers.append(self.new_patroller(path))
+            return
+        if role == "patrol":
+            role = "hunter"
         dist = bfs_distances(self.grid, self.player.pos)
         far = max(dist.values())
         cands = [p for p, d in dist.items() if d >= max(20, 0.4 * far) and p != self.exit]
@@ -702,12 +784,23 @@ class Game:
         self.respawn_items(dt)
         self.advance_arrows(dt)
         self.advance_bombs(dt)
-        for i in range(len(self.respawns) - 1, -1, -1):  # 처치된 추격자 재등장
+        for i in range(len(self.respawns) - 1, -1, -1):  # 처치된 적 재등장
             self.respawns[i] -= dt
-            if self.respawns[i] <= 0:
-                del self.respawns[i]
-                role = self.respawn_roles.pop(i) if i < len(self.respawn_roles) else "hunter"
-                self.spawn_chaser(role)
+            if self.respawns[i] > 0:
+                continue
+            role = self.respawn_roles[i] if i < len(self.respawn_roles) else "hunter"
+            path = self.respawn_paths[i] if i < len(self.respawn_paths) else None
+            if role == "patrol" and path:   # 플레이어가 순찰 길 가까이에 있으면 잠시 더 기다렸다가 나온다
+                near = bfs_distances(self.grid, self.player.pos)
+                if min(near.get(q, 1 << 30) for q in path) < PATROL_RESPAWN_CLEAR:
+                    self.respawns[i] = 0.5
+                    continue
+            del self.respawns[i]
+            if i < len(self.respawn_roles):
+                del self.respawn_roles[i]
+            if i < len(self.respawn_paths):
+                del self.respawn_paths[i]
+            self.spawn_chaser(role, path)
         for m in [self.player, *self.chasers]:
             m.t = min(1.0, m.t + dt / (self.player_step() if m is self.player else self.chaser_step))
 
@@ -759,7 +852,7 @@ class Game:
     def finish_caught(self):
         self.state = "over"
         self.events.append("caught")
-        self.death_paths = [c.trail for c in self.chasers]
+        self.death_paths = [c.trail for c in self.chasers if c.role != "patrol"]
 
 
 class View:
@@ -940,7 +1033,7 @@ class View:
             band.fill((8, 10, 24, 150))
             s.blit(band, (0, 250))
             self.heading("잡혔다!", CHASER_C, (WIN_W // 2, 300))
-            self.text(self.font, f"{g.stage}단계에서 종료  |  주황색 선: 추격자가 따라온 길", TEXT_C, (WIN_W // 2, 370))
+            self.text(self.font, f"{g.stage}단계에서 종료  |  주황색 선: 쫓아온 길", TEXT_C, (WIN_W // 2, 370))
             self.text(self.font, "R 또는 Enter: 1단계부터 다시   |   Esc: 메뉴", PATH_C, (WIN_W // 2, 410))
             self.text(self.font, record_line(g.records), (170, 190, 230), (WIN_W // 2, 450))
         if g.paused:

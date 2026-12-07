@@ -7,9 +7,9 @@ import sys
 os.environ["SDL_VIDEODRIVER"] = "dummy"
 sys.path.insert(0, os.path.dirname(__file__))
 from main import (Game, stage_params, PLAYER_STEP, GRACE, InputBuffer, KEY_DIRS, FINAL_STAGE, REF_PLAYER_STEP,
-                  HUMAN_STEP, HUMAN_DELAY, slack_window, Item, item_kinds, RESPAWN_TIME, Mover, ARROW_PER_ITEM, ARROW_MAX, FIRE_COOLDOWN, PATROL_DETECT, PATROL_LOSE, PATROL_LEN, GUARD_DETECT, GUARD_LOSE, ROLE_ORDER, is_night, flash_radius, record_line, SHIELD_GRACE, SHIELD_FROM, stage_keys, KEY_FROM, ITEM_RESPAWN_TIME, ITEM_RESPAWN_FAR, BOMB_FROM, BOMB_MAX, BOMB_RANGE, BOMB_RADIUS)
+                  HUMAN_STEP, HUMAN_DELAY, slack_window, Item, item_kinds, RESPAWN_TIME, Mover, ARROW_PER_ITEM, ARROW_MAX, FIRE_COOLDOWN, patrol_count, PATROL_START_MIN, PATROL_EXIT_MIN, PATROL_CROSS_MAX, PATROL_MAX_DELAY, PATROL_RESPAWN_CLEAR, PATROL_LEN, GUARD_DETECT, GUARD_LOSE, ROLE_ORDER, is_night, flash_radius, record_line, SHIELD_GRACE, SHIELD_FROM, stage_keys, KEY_FROM, ITEM_RESPAWN_TIME, ITEM_RESPAWN_FAR, BOMB_FROM, BOMB_MAX, BOMB_RANGE, BOMB_RADIUS)
 import pygame
-from logic import is_floor, place_items, distances_from, bfs_distances, route_nodes, astar, safe_path_exists, shortest_routes_safe, route_slack, chaser_slack_map, generate_maze, farthest_floor
+from logic import route_delay, patrol_index, patrol_steps_at, chain_route, is_floor, place_items, distances_from, bfs_distances, route_nodes, astar, safe_path_exists, shortest_routes_safe, route_slack, chaser_slack_map, generate_maze, farthest_floor
 
 
 def run(game, policy, limit=120.0, dt=1 / 60):
@@ -46,8 +46,11 @@ def test_chaser_never_starts_adjacent_or_on_solution():
             g = Game(random.Random(seed))
             g.stage = stage
             g.start_stage()
-            sol = set(astar(g.grid, (1, 1), g.exit))
+            from logic import chain_route
+            sol = set(chain_route(g.grid, [(1, 1), *g.key_order[:g.protect_keys], g.exit]))   # 지켜 주는 구간의 경로
             for c in g.chasers:
+                if c.role == "patrol":
+                    continue        # 순찰형은 길을 건너는 자리에 있을 수 있다(기다리면 지나감)
                 assert c.pos not in sol and c.pos != g.exit
 
 
@@ -68,8 +71,9 @@ def test_runner_reaches_exit_or_is_caught_and_stage_advances():
 
 def slack_of(g):
     """추격자 배치가 보장한 경로(시작 → 열쇠 protect_keys개 → 출구)에서의 여유(초)."""
-    return route_slack(g.grid, (1, 1), g.exit, [c.pos for c in g.chasers],
-                       HUMAN_STEP, g.chaser_step, GRACE, HUMAN_DELAY, via=g.key_order[:g.protect_keys])
+    hunters = [c.pos for c in g.chasers if c.role != "patrol"]      # 순찰형은 쫓지 않으니 여유 계산에서 뺀다
+    return route_slack(g.grid, (1, 1), g.exit, hunters,
+                       HUMAN_STEP, g.chaser_step, GRACE, HUMAN_DELAY + g.patrol_delay, via=g.key_order[:g.protect_keys])
 
 
 def test_every_stage_is_fair_for_a_normal_human():
@@ -100,12 +104,13 @@ def test_chasers_do_not_start_bunched_up():
             g = Game(random.Random(seed * 3 + stage))
             g.stage = stage
             g.start_stage()
-            n = len(g.chasers)
+            hunters = [c for c in g.chasers if c.role != "patrol"]
+            n = len(hunters)
             need = max(10, int(0.7 * len(route_nodes(g.grid, (1, 1), g.exit)) / n))
             ok = True
-            for i, a in enumerate(g.chasers[:-1]):
+            for i, a in enumerate(hunters[:-1]):
                 reach = bfs_distances(g.grid, a.pos)
-                ok &= all(reach[b.pos] >= need for b in g.chasers[i + 1:])
+                ok &= all(reach[b.pos] >= need for b in hunters[i + 1:])
             total += 1
             bad += not ok
     print(f"  (붙어 시작한 판 {bad}/{total})")
@@ -280,7 +285,7 @@ def test_items_are_placed_on_valid_off_route_tiles():
             from logic import chain_route
             route = set(chain_route(g.grid, [(1, 1), *g.key_order, g.exit]))   # 열쇠를 거치는 전체 경로
             off = distances_from(g.grid, route)
-            taken = [(1, 1), g.exit] + [c.pos for c in g.chasers]
+            taken = [(1, 1), g.exit] + [c.pos for c in g.chasers if c.role != "patrol"]
             for it in g.items:
                 assert g.grid[it.pos[1]][it.pos[0]] == 0          # 길 위
                 assert it.pos not in taken                          # 시작·출구·추격자와 안 겹침
@@ -299,7 +304,7 @@ def test_respawned_chaser_appears_far_from_player():
     g.chasers.pop()
     g.respawns = [0.01]
     g.update(0.05, None)
-    assert len(g.chasers) == len(set(c.pos for c in g.chasers)) == stage_params(6)[2]
+    assert len(g.chasers) == stage_params(6)[2] + patrol_count(6)
     new = g.chasers[-1]
     assert bfs_distances(g.grid, g.player.pos)[new.pos] >= 20
 
@@ -528,14 +533,156 @@ def big_open_game(stage=5, seed=3):
 
 
 def test_chaser_count_and_roles_by_stage():
-    expect = {1: 1, 2: 1, 3: 2, 5: 2, 6: 3, 8: 3, 9: 4, 10: 4}
-    for stage, n in expect.items():
+    hunting = {1: 1, 2: 1, 3: 1, 5: 1, 6: 2, 8: 2, 9: 2, 10: 2}      # 쫓아오는 적(사냥꾼, 6단계부터 길목 차단형 추가)
+    oranges = {1: 1, 2: 1, 3: 2, 4: 2, 5: 3, 6: 3, 7: 4, 8: 4, 9: 5, 10: 5}
+    for stage, n in hunting.items():
         g = big_open_game(stage)
-        assert stage_params(stage)[2] == n and len(g.chasers) == n, stage
-        assert [c.role for c in g.chasers] == [ROLE_ORDER[i % len(ROLE_ORDER)] for i in range(n)], stage
-        for c in g.chasers:
-            if c.role == "patrol":
-                assert c.waypoints and PATROL_LEN[0] <= bfs_distances(g.grid, c.waypoints[0])[c.waypoints[1]] <= PATROL_LEN[1]
+        assert stage_params(stage)[2] == n, stage
+        chasing = [c for c in g.chasers if c.role != "patrol"]
+        assert [c.role for c in chasing] == [ROLE_ORDER[i % len(ROLE_ORDER)] for i in range(n)], stage
+    for stage, n in oranges.items():
+        assert patrol_count(stage) == n
+        g = big_open_game(stage)
+        patrols = [c for c in g.chasers if c.role == "patrol"]
+        assert len(patrols) == n and len(g.patrol_paths) == n, (stage, len(patrols))
+
+
+def test_patrol_paths_obey_the_placement_rules():
+    """순찰 길: 길이 범위, 시작·출구에서 떨어짐, 지나가야 하는 길과는 건널목까지만 겹침, 순찰자는 길의 처음 칸에서 출발."""
+    for stage in (1, 3, 6, 9, 10):
+        for seed in range(12):
+            g = Game(random.Random(seed * 7 + stage))
+            g.stage = stage
+            g.start_stage()
+            route = set(chain_route(g.grid, [(1, 1), *g.key_order, g.exit]))
+            d_start, d_goal = bfs_distances(g.grid, (1, 1)), bfs_distances(g.grid, g.exit)
+            for path in g.patrol_paths:
+                assert PATROL_LEN[0] <= len(path) - 1 <= PATROL_LEN[1] + 1, (stage, seed, len(path))
+                assert all(is_floor(g.grid, q) for q in path)
+                assert all(d_start[q] >= PATROL_START_MIN and d_goal[q] >= PATROL_EXIT_MIN for q in path), (stage, seed)
+                assert sum(q in route for q in path) <= PATROL_CROSS_MAX, (stage, seed)
+                assert all(abs(a[0] - b[0]) + abs(a[1] - b[1]) == 1 for a, b in zip(path, path[1:]))   # 이어진 길
+            starts = [c.pos for c in g.chasers if c.role == "patrol"]
+            assert starts == [p[0] for p in g.patrol_paths]
+
+
+def test_patroller_walks_its_path_back_and_forth_and_never_chases():
+    g = big_open_game(6)
+    p = [c for c in g.chasers if c.role == "patrol"][0]
+    g.chasers = [p]
+    path = p.patrol_path
+    # 플레이어가 순찰자 바로 옆(걸어서 2칸)에 서 있어도 쫓지 않는다
+    near = [q for q, d in bfs_distances(g.grid, p.pos).items() if d == 2 and q not in path]
+    g.player.pos = g.player.prev = near[0] if near else path[-1]
+    seen = []
+    for _ in range(len(path) * 2 + 3):
+        nxt = g.chaser_next_tile(p)
+        assert nxt == path[p.pidx], "순찰 길을 벗어났다"
+        p.move_to(nxt)
+        seen.append(p.pidx)
+    L = len(path) - 1
+    assert seen[:L] == list(range(1, L + 1)) and seen[L:2 * L] == list(range(L - 1, -1, -1)), seen   # 끝까지 갔다가 되돌아옴
+    assert not p.chasing and p.role == "patrol"
+
+
+def test_patrol_index_matches_the_walk():
+    assert [patrol_index(4, k) for k in range(9)] == [0, 1, 2, 3, 2, 1, 0, 1, 2]
+    assert patrol_steps_at(1.99, 2.0, 0.3) == 0 and patrol_steps_at(2.0, 2.0, 0.3) == 1 and patrol_steps_at(2.31, 2.0, 0.3) == 2
+    g = big_open_game(6)
+    p = [c for c in g.chasers if c.role == "patrol"][0]
+    g.chasers = [p]
+    path = p.patrol_path
+    g.grace = 0.0
+    g.chaser_timer = 0.0
+    g.player.pos = g.player.prev = (1, 1)
+    for k in range(1, 40):                     # 게임이 실제로 움직이는 칸이 시뮬레이션 공식과 같은지
+        g.update(g.chaser_step, None) if k > 1 else g.update(0.001, None)
+        assert p.pos == path[patrol_index(len(path), k)] or g.state != "play", k
+        if g.state != "play":
+            break
+
+
+def test_route_delay_waits_for_a_crossing_patrol_and_rejects_a_blocked_corridor():
+    walk = [(x, 1) for x in range(1, 11)]
+    free = route_delay(walk, [[(5, 5), (5, 6)]], 0.15, 1.5, 0.3, 2.0)           # 멀리서 오가면 기다릴 일 없음
+    assert free == 0.0
+    cross = route_delay(walk, [[(5, 1), (5, 2), (5, 3)]], 0.15, 1.5, 0.3, 2.0)  # 건널목: 조금 기다리면 지나감
+    assert cross is not None and 0.0 <= cross <= 3.0
+    head_on = route_delay(walk, [[(x, 1) for x in range(3, 9)]], 0.15, 1.5, 0.3, 2.0)   # 외길을 따라 오가면 못 지나감
+    assert head_on is None
+
+
+def test_normal_human_can_always_sneak_past_the_patrols():
+    """모든 단계의 판에서, 순찰자 움직임을 실제로 시뮬레이션해 사람이 기다려 가며 끝까지 갈 수 있고,
+    기다림이 PATROL_MAX_DELAY 이하이며 g.patrol_delay와 같은지 확인한다(추격자 배치의 여유에 반영된 값)."""
+    for stage in range(1, 11):
+        for seed in range(15):
+            g = Game(random.Random(seed * 13 + stage))
+            g.stage = stage
+            g.start_stage()
+            pts = [(1, 1), *g.key_order, g.exit]
+            walk = [pts[0]]
+            for a, b in zip(pts, pts[1:]):
+                walk += astar(g.grid, a, b)[1:]
+            d = route_delay(walk, g.patrol_paths, HUMAN_STEP, HUMAN_DELAY, g.chaser_step, GRACE)
+            assert d is not None and d <= PATROL_MAX_DELAY + 1e-9, (stage, seed, d)
+            assert d <= g.patrol_delay + 1e-9, (stage, seed, d, g.patrol_delay)
+
+
+def sneaking_bot(g):
+    """순찰자만 있는 판에서 길을 따라가는 사람: 다음 칸이 순찰자가 곧 올 칸이면 기다리고,
+    서 있는 칸에도 곧 올 것 같으면 온 길로 한 칸 물러선다(순찰 길 밖에서 기다리는 보통 사람처럼)."""
+    state = {"back": None, "last": None}
+
+    def coming(game, tile, steps=3):
+        for c in game.chasers:
+            pp, i, d = c.patrol_path, c.pidx, c.pdir
+            if tile == c.pos:
+                return True
+            for _ in range(steps):
+                j = i + d
+                if j < 0 or j >= len(pp):
+                    d = -d
+                    j = i + d
+                i = j
+                if pp[i] == tile:
+                    return True
+        return False
+
+    def policy(game):
+        if game.player_timer > 0:
+            return None
+        here = game.player.pos
+        if state["last"] != here:
+            state["back"], state["last"] = state["last"], here
+        targets = [it.pos for it in game.items if it.kind == "key"] or [game.exit]
+        path = astar(game.grid, here, targets[0])
+        if len(path) < 2:
+            return None
+        nxt = path[1]
+        if coming(game, nxt):
+            if coming(game, here, 4) and state["back"] and not coming(game, state["back"], 1):
+                nxt = state["back"]       # 물러서기
+            else:
+                return None
+        return (nxt[0] - here[0], nxt[1] - here[1])
+    return policy
+
+
+def test_sneaking_bot_gets_through_patrol_only_levels_in_the_real_game():
+    cleared = total = 0
+    for stage in (2, 4, 6, 8, 10):
+        for seed in range(6):
+            g = Game(random.Random(seed * 17 + stage))
+            g.stage = stage
+            g.start_stage()
+            g.state = "play"
+            g.chasers = [c for c in g.chasers if c.role == "patrol"]      # 쫓아오는 적은 빼고 순찰형만
+            run(g, sneaking_bot(g), limit=240.0)
+            total += 1
+            cleared += g.state == "clear" or g.state == "win"
+    print(f"  (순찰형만 있는 판 몰래 지나가기 {cleared}/{total})")
+    assert cleared >= total - 2     # 눈치껏 기다리는 간단한 로봇이므로 가끔 부딪혀도 되지만 거의 다 통과해야 한다
 
 
 def test_guard_stays_put_chases_when_near_and_returns_when_far():
@@ -636,46 +783,27 @@ def test_record_line_text():
     assert "아직 없음" in record_line({"best_stage": 3, "best_time": None, "attempts": 4, "clears": 0})
 
 
-def test_patroller_stays_on_its_route_while_player_is_far():
+def test_respawned_patroller_returns_to_its_own_path_when_player_is_not_near():
     g = big_open_game(6)
-    p = g.chasers[1]
-    g.chasers = [p]                                   # 순찰형만 두고
-    far_player = max(bfs_distances(g.grid, p.pos).items(), key=lambda kv: kv[1])[0]
-    g.player.pos = g.player.prev = far_player        # 플레이어는 아주 먼 곳
-    route = set(astar(g.grid, p.waypoints[0], p.waypoints[1]))
-    assert bfs_distances(g.grid, far_player)[p.pos] > PATROL_DETECT + 5
-    for _ in range(int(25 * 60)):
-        g.update(1 / 60, None)
-        assert g.state == "play"
-    assert not p.chasing and set(p.trail) <= route, "순찰 구간을 벗어났다"
-    assert len(set(p.trail)) > 3, "제자리에 서 있었다"
-
-
-def test_patroller_chases_when_player_is_near_and_gives_up_when_far():
-    g = big_open_game(6)
-    p = g.chasers[1]
-    g.chasers = [p]
-    a, b = p.waypoints
-    # 순찰 경로 위에서 발견 거리 안쪽에 플레이어를 둔다
-    near = [q for q, d in bfs_distances(g.grid, p.pos).items() if 3 <= d <= PATROL_DETECT]
-    g.player.pos = g.player.prev = near[0]
-    g.update(g.chaser_step + 0.01, None)
-    assert p.chasing, "가까이 갔는데 쫓지 않는다"
-    # 아주 멀리 가면 놓친다
-    far = max(bfs_distances(g.grid, p.pos).items(), key=lambda kv: kv[1])[0]
-    g.player.pos = g.player.prev = far
-    assert bfs_distances(g.grid, far)[p.pos] > PATROL_LOSE
-    g.update(g.chaser_step + 0.01, None)
-    assert not p.chasing
-
-
-def test_respawned_patroller_keeps_its_role():
-    g = big_open_game(6)
-    p = g.chasers[1]
+    p = [c for c in g.chasers if c.role == "patrol"][0]
+    path = list(p.patrol_path)
     g.kill_chaser(p)
-    assert g.respawn_roles == ["patrol"]
+    assert g.respawn_roles[-1] == "patrol" and g.respawn_paths[-1] == path
+    far = max(bfs_distances(g.grid, path[0]).items(), key=lambda kv: kv[1])[0]
+    g.player.pos = g.player.prev = far
     g.update(RESPAWN_TIME + 0.1, None)
-    assert any(c.role == "patrol" for c in g.chasers)
+    again = [c for c in g.chasers if c.role == "patrol" and c.patrol_path == path]
+    assert g.state != "play" or (len(again) == 1 and again[0].pos in path)
+    # 플레이어가 순찰 길 바로 옆에 있으면 잠시 기다렸다가 나온다(나오자마자 잡히지 않게)
+    g = big_open_game(6)
+    p = [c for c in g.chasers if c.role == "patrol"][0]
+    path = list(p.patrol_path)
+    g.chasers.remove(p)
+    g.respawns, g.respawn_roles, g.respawn_paths = [0.01], ["patrol"], [path]
+    g.player.pos = g.player.prev = path[1]
+    g.update(0.05, None)
+    assert not any(c.role == "patrol" and c.patrol_path == path for c in g.chasers) and g.respawns
+    assert PATROL_RESPAWN_CLEAR >= 3
 
 
 def test_game_starts_in_menu_and_menu_actions():
@@ -747,13 +875,14 @@ def test_manual_numbers_match_the_game_rules():
     """설명서가 말하는 숫자(추격자 수, 아이템 단계)가 실제 규칙과 같아야 한다."""
     from main import MANUAL_PAGES
     text = " ".join(body for _, entries in MANUAL_PAGES for _, _, body in entries)
-    assert [stage_params(s)[2] for s in (1, 2, 3, 5, 6, 8, 9)] == [1, 1, 2, 2, 3, 3, 4]
-    assert "1~2단계 1명, 3~5단계 2명, 6~8단계 3명, 9단계부터 4명" in text
+    assert [stage_params(s)[2] for s in (1, 2, 3, 5, 6, 8, 9)] == [1, 1, 1, 1, 2, 2, 2]
+    assert [patrol_count(s) for s in range(1, 11)] == [1, 1, 2, 2, 3, 3, 4, 4, 5, 5]
+    assert "1~5단계 1명, 6단계부터 2명" in text
+    assert "1~2단계 1명, 3~4단계 2명, 5~6단계 3명, 7~8단계 4명, 9단계부터 5명" in text
     arrows = lambda n: item_kinds(n).count("arrow")
     assert item_kinds(1) == [] and arrows(2) == 1 and arrows(4) == 2
     assert f"{SHIELD_FROM}단계부터 나옵니다" in text and f"{SHIELD_GRACE:.1f}초" in text
     assert "2단계부터 1개, 4단계부터 2개" in text
-    assert f"{PATROL_DETECT}칸 안으로" in text and f"{PATROL_LOSE}칸 넘게" in text
     assert f"{int(RESPAWN_TIME)}초 뒤" in text
     assert f"{BOMB_FROM}단계부터 나옵니다" in text and f"최대 {BOMB_MAX}개" in text and f"{BOMB_RANGE}칸을 날아가면" in text
     assert f"걸어서 {BOMB_RADIUS}칸 안" in text
@@ -1023,7 +1152,7 @@ def test_audio_levels_clamp_and_settings_file(tmp_path=None):
 def test_stage_params_grow_and_cap():
     assert stage_params(1)[3] > stage_params(6)[3]
     assert stage_params(99)[0] <= 28 and stage_params(99)[1] <= 18
-    assert stage_params(1)[2] == 1 and stage_params(4)[2] == 2
+    assert stage_params(1)[2] == 1 and stage_params(4)[2] == 1 and stage_params(6)[2] == 2
 
 
 if __name__ == "__main__":
