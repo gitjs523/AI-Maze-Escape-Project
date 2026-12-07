@@ -90,7 +90,7 @@ MANUAL_PAGES = [
         ("none", "등장 수", "1~2단계 1명, 3~5단계 2명, 6~8단계 3명, 9단계부터 4명. 닿으면 게임 오버이고, 주황색 선으로 추격 경로를 보여 줍니다."),
     ]),
     ("아이템", [
-        ("arrow", "화살", "먹으면 화살 1발(최대 3발). 스페이스로 쏘면 직선으로 날아가 벽에서 멈추고, 맞은 추격자는 쓰러집니다."),
+        ("arrow", "화살", "먹으면 화살 1발(최대 3발). 스페이스로 쏘면 꼬리를 남기며 직선으로 날아가 벽에서 불꽃과 함께 멈추고, 맞은 추격자는 쓰러집니다."),
         ("none", "추격자 재등장", "쓰러진 추격자는 %d초 뒤 플레이어에게서 먼 곳에 다시 나타납니다. 일직선 복도에서 노려 보세요." % int(RESPAWN_TIME)),
         ("shield", "방패", "%d단계부터 나옵니다. 먹으면 하늘색 고리가 생기고, 추격자에게 닿아도 한 번은 막아 줍니다. 깨진 뒤 %.1f초는 잡히지 않으니 그 사이에 도망치세요." % (SHIELD_FROM, SHIELD_GRACE)),
         ("none", "등장 위치", "화살은 2단계부터 1개, 4단계부터 2개. 길에서 조금 벗어난 곳에 있어서 먹으려면 돌아가야 합니다. 먹은 화살·방패는 약 %d초 뒤 먼 곳에 다시 나타납니다. 남은 아이템은 다음 단계로 가져가지 않습니다." % int(ITEM_RESPAWN_TIME)),
@@ -102,7 +102,7 @@ MANUAL_PAGES = [
         ("none", "요령", "열쇠를 모으러 가는 길에도 추격자는 쫓아옵니다. 화살과 방패를 챙기고, 밤 단계에서는 보이지 않는 쪽을 조심하세요."),
     ]),
     ("손전등 시야", [
-        ("player", "주간과 야간", "홀수 단계는 주간(밝음), 짝수 단계는 야간(밤)입니다. 야간에는 미로는 보이지만, 플레이어 주변 밝은 원(손전등) 밖에 있는 추격자는 보이지 않습니다."),
+        ("player", "주간과 야간", "홀수 단계는 주간(밝음), 짝수 단계는 야간(밤)입니다. 야간에는 미로가 어두워지고 플레이어 둘레의 밝은 원(손전등) 안만 환하게 보이며, 그 밖에 있는 추격자는 보이지 않습니다."),
         ("none", "손전등 반경", "2단계 %d칸에서 시작해 단계가 오를수록 좁아져 10단계에서는 %d칸입니다." % (flash_radius(2), flash_radius(10))),
         ("none", "대처법", "보이지 않는 곳에서도 추격자는 똑같이 움직입니다. 소리 없이 다가오니, 갈림길에서 뒤를 조심하고 화살은 아껴 두세요."),
         ("none", "게임 오버", "잡히면 모든 추격자와 추격 경로가 다시 보입니다."),
@@ -125,9 +125,9 @@ def menu_hit(pos):
 
 
 MANUAL_BTNS = {
-    "prev": pygame.Rect(50, 645, 150, 46),
-    "next": pygame.Rect(WIN_W - 200, 645, 150, 46),
-    "back": pygame.Rect(WIN_W // 2 - 140, 645, 280, 46),
+    "prev": pygame.Rect(50, 628, 150, 46),
+    "next": pygame.Rect(WIN_W - 200, 628, 150, 46),
+    "back": pygame.Rect(WIN_W // 2 - 140, 628, 280, 46),
 }
 
 
@@ -643,6 +643,8 @@ class View:
         self._vig_cache = {}
         self._light_cache = {}
         self._arrow_state = {}
+        self._deco = None
+        self._deco_time = pygame.time.get_ticks() / 1000
         self._sparks = []
         self._fx_time = pygame.time.get_ticks() / 1000
 
@@ -774,32 +776,101 @@ class View:
         elif g.state == "manual":
             self.draw_manual(g)
         elif g.state == "clear":
-            self.overlay()
-            self.text(self.big, f"단계 {g.stage} 탈출 성공!", EXIT_C, (WIN_W // 2, 300))
+            self.panel(pygame.Rect(WIN_W // 2 - 320, 240, 640, 230))
+            self.heading(f"단계 {g.stage} 탈출 성공!", EXIT_C, (WIN_W // 2, 320))
             self.text(self.font, "Enter: 다음 단계", TEXT_C, (WIN_W // 2, 400))
         elif g.state == "win":
-            self.overlay()
-            self.text(self.big, "전체 탈출 성공!", EXIT_C, (WIN_W // 2, 280))
+            self.panel(pygame.Rect(WIN_W // 2 - 380, 215, 760, 330))
+            self.heading("전체 탈출 성공!", EXIT_C, (WIN_W // 2, 280))
             self.text(self.mid, f"{FINAL_STAGE}개 단계를 모두 통과했습니다", TEXT_C, (WIN_W // 2, 365))
             self.text(self.mid, f"총 걸린 시간  {g.total_time:.1f}초", PATH_C, (WIN_W // 2, 415))
             self.text(self.font, ("신기록!  " if g.new_record else "") + record_line(g.records), EXIT_C if g.new_record else (170, 190, 230), (WIN_W // 2, 455))
             self.text(self.font, "Enter 또는 스페이스: 처음부터 다시   |   Esc: 메뉴", TEXT_C, (WIN_W // 2, 500))
         elif g.state == "over":
-            self.text(self.big, "잡혔다!", CHASER_C, (WIN_W // 2, 300))
+            band = pygame.Surface((WIN_W, 230), pygame.SRCALPHA)  # 글자가 잘 읽히게 얇은 어두운 띠(추격 경로는 비쳐 보임)
+            band.fill((8, 10, 24, 150))
+            s.blit(band, (0, 250))
+            self.heading("잡혔다!", CHASER_C, (WIN_W // 2, 300))
             self.text(self.font, f"{g.stage}단계에서 종료  |  주황색 선: 추격자가 따라온 길", TEXT_C, (WIN_W // 2, 370))
             self.text(self.font, "R 또는 Enter: 1단계부터 다시   |   Esc: 메뉴", PATH_C, (WIN_W // 2, 410))
             self.text(self.font, record_line(g.records), (170, 190, 230), (WIN_W // 2, 450))
 
     def draw_button(self, rect, label, selected):
-        pygame.draw.rect(self.screen, (60, 72, 120) if selected else (34, 38, 58), rect, border_radius=10)
-        pygame.draw.rect(self.screen, PATH_C if selected else (70, 76, 104), rect, 3 if selected else 2, border_radius=10)
-        self.text(self.mid, label, TEXT_C if selected else (170, 176, 196), rect.center)
+        """입체 버튼: 아래 그림자 + 두께(앞면) + 윗면. 선택하면 윗면이 밝아지고 살짝 눌린다."""
+        s = self.screen
+        depth = 7
+        top = rect.move(0, 3 if selected else 0)
+        self.draw_shadow((rect.centerx, rect.bottom + 6), rect.w * 1.02, 22, 140)
+        pygame.draw.rect(s, (22, 26, 48), top.move(0, depth), border_radius=12)
+        pygame.draw.rect(s, (86, 104, 176) if selected else (54, 62, 100), top, border_radius=12)
+        pygame.draw.rect(s, (130, 150, 220) if selected else (82, 92, 134), top, 2, border_radius=12)
+        pygame.draw.line(s, (170, 188, 240) if selected else (104, 116, 160), (top.x + 14, top.y + 3), (top.right - 14, top.y + 3), 2)
+        if selected:
+            pygame.draw.rect(s, PATH_C, top, 3, border_radius=12)
+        self.text(self.mid, label, TEXT_C if selected else (176, 184, 210), top.center)
+
+    def deco_maze(self):
+        """메뉴 배경용 장식 미로와 그 안을 달리는 구 캐릭터들(플레이어를 추격자 셋이 줄줄이 쫓는다)."""
+        if self._deco is None:
+            rng = random.Random(11)
+            grid = generate_maze(12, 9, rng)
+            floor = [(x, y) for y, row in enumerate(grid) for x, v in enumerate(row) if not v]
+            start = rng.choice(floor)
+            self._deco = {"grid": grid, "rng": rng, "trail": [start] * 60, "cur": start, "prev": None, "t": 0.0}
+        return self._deco
+
+    def draw_deco(self, dt):
+        d = self.deco_maze()
+        grid, ts = d["grid"], 38
+        ox, oy = (WIN_W - ts * len(grid[0])) // 2, (WIN_H - ts * len(grid)) // 2
+        self.screen.blit(self.maze_surface(grid, ts), (ox, oy))
+        d["t"] += dt * 6.0  # 칸/초
+        while d["t"] >= 1.0:  # 한 칸 이동: 막다른 길이 아니면 되돌아가지 않는 쪽으로
+            d["t"] -= 1.0
+            opts = list(neighbors(grid, d["cur"]))
+            fwd = [n for n in opts if n != d["prev"]] or opts
+            d["prev"], d["cur"] = d["cur"], d["rng"].choice(fwd)
+            d["trail"].append(d["cur"])
+            del d["trail"][:-80]
+        def pos_at(back):  # 궤적에서 back칸 전 위치(부드럽게 보간)
+            tr = d["trail"]
+            i = len(tr) - 1 - back
+            a, b = tr[i - 1], tr[i]
+            f = d["t"]
+            return (a[0] + (b[0] - a[0]) * f + 0.5, a[1] + (b[1] - a[1]) * f + 0.5)
+        r = ts * 0.36
+        for back, col in ((24, GUARD_C), (16, PATROL_C), (9, CHASER_C), (0, PLAYER_C)):
+            x, y = pos_at(back)
+            ahead = pos_at(max(0, back - 1)) if back else (x + 1, y)
+            self.draw_ball((ox + x * ts, oy + y * ts), r, col, (ahead[0] - x, ahead[1] - y))
+
+    def title_text(self, msg, center):
+        """제목 글자: 깊은 그림자 + 두께(여러 번 겹침) + 밝은 앞면."""
+        for i in range(10, 0, -1):
+            self.text(self.big, msg, (20, 24, 50) if i > 4 else (50, 62, 120), (center[0] + i * 0.7, center[1] + i))
+        self.text(self.big, msg, (250, 252, 255), center)
+
+    def panel(self, rect):
+        """결과 화면용 입체 패널: 화면을 어둡게 하고 그림자·두께가 있는 판을 올린다."""
+        self.overlay()
+        self.draw_shadow((rect.centerx, rect.bottom + 8), rect.w * 1.05, 36, 160)
+        pygame.draw.rect(self.screen, (18, 22, 44), rect.move(0, 8), border_radius=18)
+        pygame.draw.rect(self.screen, (40, 48, 86), rect, border_radius=18)
+        pygame.draw.rect(self.screen, (96, 112, 180), rect, 3, border_radius=18)
+        pygame.draw.line(self.screen, (130, 148, 215), (rect.x + 22, rect.y + 4), (rect.right - 22, rect.y + 4), 2)
+
+    def heading(self, msg, color, center):
+        """색이 있는 큰 제목: 그림자 + 두께 + 앞면."""
+        dark = tuple(int(v * 0.3) for v in color)
+        mid = tuple(int(v * 0.55) for v in color)
+        for i in range(8, 0, -1):
+            self.text(self.big, msg, dark if i > 3 else mid, (center[0] + i * 0.6, center[1] + i))
+        self.text(self.big, msg, color, center)
 
     def draw_menu(self, g):
-        self.overlay()
-        self.overlay()
-        self.text(self.big, "AI 추격 미로 탈출", TEXT_C, (WIN_W // 2, 150))
-        self.text(self.mid, "길을 찾아 쫓아오는 AI를 피해 출구까지 탈출하세요", (170, 190, 230), (WIN_W // 2, 232))
+        self.menu_background()
+        self.title_text("AI 추격 미로 탈출", (WIN_W // 2, 140))
+        self.text(self.mid, "길을 찾아 쫓아오는 AI를 피해 출구까지 탈출하세요", (190, 206, 245), (WIN_W // 2, 232))
         for i, (r, label) in enumerate(zip(menu_rects(), MENU_LABELS)):
             self.draw_button(r, label, i == g.menu_index)
         self.text(self.body, record_line(g.records), (170, 190, 230), (WIN_W // 2, 582))
@@ -827,9 +898,9 @@ class View:
     def draw_icon(self, kind, c):
         s = self.screen
         if kind == "player":
-            pygame.draw.circle(s, PLAYER_C, c, 14)
+            self.draw_ball(c, 14, PLAYER_C, (0, 1))
         elif kind in ("red", "orange", "purple"):
-            pygame.draw.circle(s, {"red": CHASER_C, "orange": PATROL_C, "purple": GUARD_C}[kind], c, 14)
+            self.draw_ball(c, 14, {"red": CHASER_C, "orange": PATROL_C, "purple": GUARD_C}[kind], (0, 1))
         elif kind == "exit":
             pygame.draw.rect(s, EXIT_C, (c[0] - 13, c[1] - 13, 26, 26), border_radius=4)
         elif kind in ("arrow", "shield", "key"):
@@ -837,9 +908,19 @@ class View:
         else:
             pygame.draw.circle(s, (90, 96, 124), c, 5)
 
+    def menu_background(self):
+        now = pygame.time.get_ticks() / 1000
+        dt = max(0.0, min(0.05, now - self._deco_time))
+        self._deco_time = now
+        self.screen.fill(BG)
+        self.draw_deco(dt)
+        self.screen.blit(self.vignette((WIN_W, WIN_H)), (0, 0))
+        dim = pygame.Surface((WIN_W, WIN_H), pygame.SRCALPHA)
+        dim.fill((8, 10, 24, 190))
+        self.screen.blit(dim, (0, 0))
+
     def draw_manual(self, g):
-        self.overlay()
-        self.overlay()
+        self.menu_background()
         page = g.manual_page
         title, entries = MANUAL_PAGES[page]
         self.text(self.mid, f"설명서 ({page + 1}/{len(MANUAL_PAGES)})   {title}", PATH_C, (WIN_W // 2, 72))
@@ -855,7 +936,7 @@ class View:
         for name, label in (("prev", "< 이전"), ("next", "다음 >"), ("back", "메뉴로 돌아가기")):
             if manual_hit(MANUAL_BTNS[name].center, page) == name:
                 self.draw_button(MANUAL_BTNS[name], label, name == "back")
-        self.text(self.body, "좌/우 방향키로 쪽 넘기기,  Esc 로 메뉴", (130, 138, 160), (WIN_W // 2, 705))
+        self.text(self.body, "좌/우 방향키로 쪽 넘기기,  Esc 로 메뉴", (130, 138, 160), (WIN_W // 2, 706))
 
     def vignette(self, size):
         """미로 화면 가장자리를 어둡게 하는 막(크기별로 한 번만 만든다)."""
