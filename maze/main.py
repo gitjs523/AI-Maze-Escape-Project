@@ -17,6 +17,7 @@ HUD_H = 48
 BG = (18, 20, 28)
 WALL_C = (52, 58, 84)
 FLOOR_C = (30, 34, 48)
+NIGHT_DARK = 120  # 밤에 미로를 덮는 어둠의 진하기(0~255). 너무 크면 길이 안 보인다
 FLOOR_ALT_C = (34, 38, 54)   # 바닥 체크무늬의 다른 쪽
 WALL_TOP_C = (92, 102, 148)  # 벽 윗면(밝게)
 WALL_SIDE_C = (36, 40, 64)   # 벽 앞면(어둡게)
@@ -637,6 +638,10 @@ class View:
         self.head = pygame.font.Font(name, 24)
         self.body = pygame.font.Font(name, 20)
         self._maze_cache = None  # (grid, 칸 크기, Surface)
+        self._shadow_cache = {}
+        self._glow_cache = {}
+        self._vig_cache = {}
+        self._light_cache = {}
 
     def text(self, font, msg, color, center):
         img = font.render(msg, True, color)
@@ -706,12 +711,20 @@ class View:
         s.blit(self.maze_surface(g.grid, ts), (ox, oy))  # 벽·바닥은 단계마다 한 번만 그려 두고 재사용
 
         ex, ey = center(g.exit)
-        if g.exit_open():
-            pygame.draw.rect(s, EXIT_C, (ex - ts * 0.4, ey - ts * 0.4, ts * 0.8, ts * 0.8), border_radius=4)
-        else:  # 잠긴 출구: 어두운 칸에 자물쇠 모양(테두리 + 가운데 점)
-            pygame.draw.rect(s, (70, 84, 78), (ex - ts * 0.4, ey - ts * 0.4, ts * 0.8, ts * 0.8), border_radius=4)
-            pygame.draw.rect(s, ITEM_C["key"], (ex - ts * 0.4, ey - ts * 0.4, ts * 0.8, ts * 0.8), max(2, ts // 10), border_radius=4)
-            pygame.draw.circle(s, ITEM_C["key"], (ex, ey), max(2, ts * 0.1))
+        self.draw_shadow((ex, ey + ts * 0.34), ts * 0.95, ts * 0.3, 110)
+        eb = pygame.Rect(0, 0, ts * 0.8, ts * 0.8)
+        eb.center = (ex, ey - ts * 0.05)
+        if g.exit_open():  # 열린 출구: 은은하게 빛나는 초록 발판(윗면 + 앞면 두께)
+            glow = int(40 + 25 * math.sin(g.elapsed * 4))
+            self.draw_glow((ex, ey), ts * 1.1, EXIT_C, glow)
+            pygame.draw.rect(s, (40, 130, 75), eb.move(0, ts * 0.1), border_radius=5)
+            pygame.draw.rect(s, EXIT_C, eb, border_radius=5)
+            pygame.draw.rect(s, (190, 255, 210), eb.inflate(-ts * 0.3, -ts * 0.3), max(2, ts // 14), border_radius=3)
+        else:  # 잠긴 출구: 어두운 발판에 자물쇠 모양(테두리 + 가운데 점)
+            pygame.draw.rect(s, (40, 48, 46), eb.move(0, ts * 0.1), border_radius=5)
+            pygame.draw.rect(s, (70, 84, 78), eb, border_radius=5)
+            pygame.draw.rect(s, ITEM_C["key"], eb, max(2, ts // 10), border_radius=5)
+            pygame.draw.circle(s, ITEM_C["key"], eb.center, max(2, ts * 0.1))
 
         for it in g.items:
             self.draw_item(it.kind, center(it.pos), ts)
@@ -722,20 +735,13 @@ class View:
                     pygame.draw.lines(s, PATH_C, False, [center(p) for p in path], max(2, ts // 6))
 
         r = ts * 0.36
-        if g.flashlight_on():  # 손전등이 비추는 범위를 밝게 표시
-            lr = int(flash_radius(g.stage) * ts)
-            glow = pygame.Surface((lr * 2, lr * 2), pygame.SRCALPHA)
-            pygame.draw.circle(glow, (255, 240, 170, 26), (lr, lr), lr)
-            pygame.draw.circle(glow, (255, 240, 170, 70), (lr, lr), lr, max(2, ts // 10))
-            pcx, pcy = center(g.player.draw_pos())
-            s.set_clip(pygame.Rect(ox, oy, ts * cols, ts * rows))  # 미로 밖(정보줄)으로 번지지 않게
-            s.blit(glow, (pcx - lr, pcy - lr))
-            s.set_clip(None)
         for c in g.visible_chasers():
             col = GUARD_C if c.role == "guard" and not c.chasing else PATROL_C if c.role == "patrol" and not c.chasing else CHASER_C
-            pygame.draw.circle(s, col, center(c.draw_pos()), r)
+            cc = center(c.draw_pos())
+            pp = center(g.player.draw_pos())
+            self.draw_ball(cc, r, col, (pp[0] - cc[0], pp[1] - cc[1]))  # 추격자는 플레이어 쪽을 노려본다
         pc = center(g.player.draw_pos())
-        pygame.draw.circle(s, PLAYER_C, pc, r)
+        self.draw_ball(pc, r, PLAYER_C, g.facing)
         if g.state == "play" and (g.shield or g.shield_left > 0):  # 방패: 플레이어를 감싸는 고리 (깨진 뒤 무적 동안은 깜빡임)
             if g.shield or int(g.shield_left * 10) % 2 == 0:
                 pygame.draw.circle(s, ITEM_C["shield"], pc, r * 1.55, max(2, ts // 8))
@@ -747,6 +753,11 @@ class View:
             dx, dy = a["d"]
             pygame.draw.line(s, ITEM_C["arrow"], (c0[0] - dx * ts * 0.45, c0[1] - dy * ts * 0.45),
                              (c0[0] + dx * ts * 0.25, c0[1] + dy * ts * 0.25), max(2, ts // 6))
+
+        area = pygame.Rect(ox, oy, ts * cols, ts * rows)
+        if g.flashlight_on():
+            self.draw_night(area, center(g.player.draw_pos()), flash_radius(g.stage) * ts)
+        s.blit(self.vignette(area.size), area.topleft)
 
         # 상단 정보줄
         pygame.draw.rect(s, (12, 14, 20), (0, 0, WIN_W, HUD_H))
@@ -847,9 +858,85 @@ class View:
                 self.draw_button(MANUAL_BTNS[name], label, name == "back")
         self.text(self.body, "좌/우 방향키로 쪽 넘기기,  Esc 로 메뉴", (130, 138, 160), (WIN_W // 2, 705))
 
+    def vignette(self, size):
+        """미로 화면 가장자리를 어둡게 하는 막(크기별로 한 번만 만든다)."""
+        v = self._vig_cache.get(size)
+        if v is None:
+            n = 48
+            small = pygame.Surface((n, n), pygame.SRCALPHA)
+            for yy in range(n):
+                for xx in range(n):
+                    d = math.hypot((xx - n / 2 + 0.5) / (n / 2), (yy - n / 2 + 0.5) / (n / 2))  # 가운데 0, 모서리 1.41
+                    small.set_at((xx, yy), (0, 0, 0, int(max(0.0, min(1.0, (d - 0.75) / 0.66)) ** 1.6 * 150)))
+            v = pygame.transform.smoothscale(small, size)
+            self._vig_cache[size] = v
+        return v
+
+    def draw_night(self, area, pc, radius):
+        """밤: 미로 전체를 어둡게 덮고, 플레이어 둘레만 부드럽게 밝힌다(손전등 빛번짐)."""
+        key = int(radius)
+        mask = self._light_cache.get(key)
+        if mask is None:
+            mask = pygame.Surface((key * 2, key * 2), pygame.SRCALPHA)
+            for i in range(key, 0, -2):
+                a = int(NIGHT_DARK * min(1.0, (1 - i / key) * 1.6))  # 가운데는 완전히 밝게, 가장자리는 서서히
+                pygame.draw.circle(mask, (0, 0, 0, a), (key, key), i)
+            self._light_cache[key] = mask
+        dark = pygame.Surface(area.size, pygame.SRCALPHA)
+        dark.fill((6, 8, 24, NIGHT_DARK))
+        dark.blit(mask, (pc[0] - area.x - key, pc[1] - area.y - key), special_flags=pygame.BLEND_RGBA_SUB)
+        self.screen.blit(dark, area.topleft)
+
+    def draw_shadow(self, c, w, h, alpha):
+        """바닥에 깔리는 타원 그림자(중심 c). 같은 크기는 한 번만 만든다."""
+        key = (int(w), int(h), alpha)
+        sh = self._shadow_cache.get(key)
+        if sh is None:
+            sh = pygame.Surface((key[0] + 2, key[1] + 2), pygame.SRCALPHA)
+            for i in range(4):  # 겹쳐 그려 가장자리를 부드럽게
+                k = 1 - i * 0.2
+                pygame.draw.ellipse(sh, (0, 0, 0, alpha // 4 + 4), ((1 + key[0] * (1 - k) / 2), (1 + key[1] * (1 - k) / 2), key[0] * k, key[1] * k))
+            self._shadow_cache[key] = sh
+        self.screen.blit(sh, (c[0] - sh.get_width() / 2, c[1] - sh.get_height() / 2))
+
+    def draw_glow(self, c, radius, color, alpha):
+        """가운데가 밝고 바깥으로 옅어지는 빛번짐."""
+        key = (int(radius), color, alpha)
+        gl = self._glow_cache.get(key)
+        if gl is None:
+            rr = key[0]
+            gl = pygame.Surface((rr * 2, rr * 2), pygame.SRCALPHA)
+            for i in range(rr, 0, -2):
+                pygame.draw.circle(gl, (*color, int(alpha * (1 - i / rr) ** 2) + 1), (rr, rr), i)
+            self._glow_cache[key] = gl
+        self.screen.blit(gl, (c[0] - gl.get_width() / 2, c[1] - gl.get_height() / 2))
+
+    def draw_ball(self, c, r, color, look):
+        """입체 구 캐릭터: 바닥 그림자 + 어두운 밑면 + 밝은 몸 + 하이라이트 + 눈(look 방향을 본다)."""
+        s = self.screen
+        self.draw_shadow((c[0], c[1] + r * 0.8), r * 2.0, r * 0.75, 150)
+        cy = c[1] - r * 0.12
+        dark = tuple(int(v * 0.55) for v in color)
+        mid = tuple(int(v * 0.85) for v in color)
+        pygame.draw.circle(s, dark, (c[0], cy), r)
+        pygame.draw.circle(s, mid, (c[0] - r * 0.06, cy - r * 0.08), r * 0.9)
+        pygame.draw.circle(s, color, (c[0] - r * 0.14, cy - r * 0.18), r * 0.68)
+        hl = tuple(min(255, v + 110) for v in color)
+        pygame.draw.circle(s, hl, (c[0] - r * 0.34, cy - r * 0.42), max(1.5, r * 0.2))
+        lx, ly = look
+        n = math.hypot(lx, ly)
+        lx, ly = (lx / n, ly / n) if n > 1e-6 else (0.0, 1.0)
+        for side in (-1, 1):  # 눈 두 개: 바라보는 쪽으로 약간 치우치고 눈동자도 그쪽을 본다
+            ex = c[0] + side * r * 0.3 + lx * r * 0.25 - ly * side * 0.0
+            ey = cy - r * 0.02 + ly * r * 0.2
+            pygame.draw.circle(s, (250, 250, 255), (ex, ey), max(2, r * 0.24))
+            pygame.draw.circle(s, (20, 22, 34), (ex + lx * r * 0.09, ey + ly * r * 0.09), max(1.5, r * 0.12))
+
     def draw_item(self, kind, c, ts):
         """아이템 도형: 화살 = 노란 화살표(위쪽을 향한 삼각형 머리 + 몸통)."""
         s, col, r = self.screen, ITEM_C[kind], ts * 0.38
+        self.draw_shadow((c[0], c[1] + r * 0.85), r * 1.6, r * 0.5, 120)
+        self.draw_glow(c, int(r * 1.8), col, 55)
         if kind == "key":  # 열쇠 = 동그란 머리 + 막대 + 이빨 두 개
             r = r * 1.35   # 작은 칸에서도 눈에 띄게 다른 아이템보다 크게
             pygame.draw.circle(s, col, (c[0] - r * 0.45, c[1]), r * 0.42, max(2, int(ts // 8)))
