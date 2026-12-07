@@ -880,6 +880,73 @@ def test_bombs_reset_each_stage():
     assert g.bombs == 0 and g.bomb_shots == []
 
 
+def test_game_events_for_sound():
+    g = make_corridor_game()
+    g.ammo, g.bombs, g.facing = 1, 1, RIGHT
+    g.events.clear()
+    g.fire()
+    g.update(FIRE_COOLDOWN + 0.01, None)
+    g.fire_bomb()
+    assert g.events == ["fire", "bomb"], g.events
+    g.events.clear()
+    g.chasers = [Mover((3, 1))]
+    g.explode((3, 1))
+    assert g.events == ["kill", "explode"], g.events
+    g.events.clear()
+    g.items = [Item("arrow", (1, 1)), Item("shield", (1, 1)), Item("key", (1, 1)), Item("bomb", (1, 1))]
+    g.pickup()
+    assert g.events == ["pickup", "shield", "key", "pickup"], g.events
+    g.events.clear()
+    g.chasers = [Mover((1, 1))]
+    g.shield = True
+    g.resolve_collisions()
+    g.shield_left = 0.0
+    g.resolve_collisions()
+    assert g.events == ["shield_break", "caught"], g.events
+
+
+def test_exit_events_locked_and_clear():
+    g = make_corridor_game()
+    g.exit = (2, 1)
+    g.key_total, g.keys_got = 1, 0
+    g.events.clear()
+    g.update(0.2, [RIGHT])
+    assert g.player.pos == (2, 1) and "locked" in g.events and g.state == "play"
+    g.keys_got = 1
+    g.events.clear()
+    g.update(0.2, [RIGHT])
+    g.update(0.2, [KEY_DIRS[pygame.K_LEFT]])
+    g.update(0.2, [RIGHT])
+    assert g.state == "clear" and "clear" in g.events, (g.state, g.events)
+
+
+def test_sound_module_builds_everything_and_events_map_to_sounds():
+    import os
+    os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
+    import sound
+    from main import music_for
+    a = sound.Audio()
+    if not a.ok:     # 소리 장치를 못 여는 환경이면 건너뜀(게임은 조용히 돈다)
+        return
+    for ev, name in sound.EVENT_SFX.items():
+        assert name in a.sfx, (ev, name)
+    assert {"tick", "select"} <= set(a.sfx)
+    for name, fn in sound.MAKERS.items():
+        snd = fn()
+        assert 8 < snd.get_length() < 40, (name, snd.get_length())
+    g = make_corridor_game()
+    g.stage = 3
+    assert music_for(g) == "day"
+    g.stage = 4
+    assert music_for(g) == "night"
+    g.state = "over"
+    assert music_for(g) is None
+    g.state = "menu"
+    assert music_for(g) == "menu"
+    a.play("explode")        # 예외 없이 재생
+    assert a.toggle_mute() is True and a.toggle_mute() is False
+
+
 def test_stage_params_grow_and_cap():
     assert stage_params(1)[3] > stage_params(6)[3]
     assert stage_params(99)[0] <= 28 and stage_params(99)[1] <= 18

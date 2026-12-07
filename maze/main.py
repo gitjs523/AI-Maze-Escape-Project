@@ -8,6 +8,7 @@ import pygame
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import records
+import sound
 from logic import (chain_route, route_nodes, astar, bfs_distances, chaser_slack_map, farthest_floor, generate_maze, is_floor,
                    neighbors, place_items)
 
@@ -449,6 +450,7 @@ class Game:
         for it in list(self.items):
             if it.pos == self.player.pos:
                 self.items.remove(it)
+                self.events.append({"shield": "shield", "key": "key"}.get(it.kind, "pickup"))
                 if it.kind == "arrow":
                     self.ammo = min(ARROW_MAX, self.ammo + ARROW_PER_ITEM)
                     self.item_respawns.append([ITEM_RESPAWN_TIME, "arrow"])
@@ -473,6 +475,7 @@ class Game:
         self.fire_cd = FIRE_COOLDOWN
         px, py = self.player.pos
         self.arrows.append({"x": float(px), "y": float(py), "d": self.facing, "tile": (px, py)})
+        self.events.append("fire")
         return True
 
     def fire_bomb(self):
@@ -592,6 +595,7 @@ class Game:
 
     def kill_chaser(self, c):
         self.chasers.remove(c)
+        self.events.append("kill")
         self.kills += 1
         self.respawns.append(RESPAWN_TIME)
         self.respawn_roles.append(c.role)
@@ -631,6 +635,7 @@ class Game:
             if self.shield:               # 방패가 한 번 막아 준다: 깨지고 잠깐 무적
                 self.shield = False
                 self.shield_left = SHIELD_GRACE
+                self.events.append("shield_break")
                 return False
             self.finish_caught()
             return True
@@ -684,9 +689,12 @@ class Game:
                 self.pickup()
                 self.player_timer = self.player_step()
                 self.last_move_dir = d
+                if self.player.pos == self.exit and not self.exit_open():
+                    self.events.append("locked")
                 if self.player.pos == self.exit and self.exit_open():
                     self.total_time += self.elapsed
                     self.state = "win" if self.stage >= FINAL_STAGE else "clear"
+                    self.events.append("win" if self.state == "win" else "clear")
                     if self.state == "win":
                         self.record_win()
                     return
@@ -710,6 +718,7 @@ class Game:
 
     def finish_caught(self):
         self.state = "over"
+        self.events.append("caught")
         self.death_paths = [c.trail for c in self.chasers]
 
 
@@ -729,10 +738,22 @@ class View:
         self._light_cache = {}
         self._arrow_state = {}
         self._deco = None
+        self._toast = None
         self._deco_time = pygame.time.get_ticks() / 1000
         self._sparks = []
         self._blast_seen = set()
         self._fx_time = pygame.time.get_ticks() / 1000
+
+    def show_toast(self, msg):
+        self._toast = (msg, pygame.time.get_ticks() + 1500)
+
+    def draw_toast(self):
+        if self._toast and pygame.time.get_ticks() < self._toast[1]:
+            img = self.mid.render(self._toast[0], True, TEXT_C)
+            r = img.get_rect(center=(WIN_W // 2, WIN_H - 60)).inflate(40, 20)
+            pygame.draw.rect(self.screen, (14, 18, 36), r, border_radius=12)
+            pygame.draw.rect(self.screen, (96, 112, 180), r, 2, border_radius=12)
+            self.screen.blit(img, img.get_rect(center=r.center))
 
     def text(self, font, msg, color, center):
         img = font.render(msg, True, color)
@@ -881,6 +902,7 @@ class View:
             self.text(self.font, f"{g.stage}단계에서 종료  |  주황색 선: 추격자가 따라온 길", TEXT_C, (WIN_W // 2, 370))
             self.text(self.font, "R 또는 Enter: 1단계부터 다시   |   Esc: 메뉴", PATH_C, (WIN_W // 2, 410))
             self.text(self.font, record_line(g.records), (170, 190, 230), (WIN_W // 2, 450))
+        self.draw_toast()
 
     def draw_button(self, rect, label, selected):
         """입체 버튼: 아래 그림자 + 두께(앞면) + 윗면. 선택하면 윗면이 밝아지고 살짝 눌린다."""
@@ -962,7 +984,7 @@ class View:
             self.draw_button(r, label, i == g.menu_index)
         self.text(self.body, record_line(g.records), (170, 190, 230), (WIN_W // 2, 582))
         self.text(self.body, "게임 조작:  이동 = 방향키 / W A S D   |   화살 = N   |   폭탄 = B   |   Esc = 메뉴", (255, 220, 120), (WIN_W // 2, 616))
-        self.text(self.body, "위/아래 방향키로 선택,  Enter 로 확인   (마우스 클릭도 가능)", (130, 138, 160), (WIN_W // 2, 650))
+        self.text(self.body, "위/아래 방향키로 선택,  Enter 로 확인 (마우스도 가능)   |   M = 소리 켜기/끄기", (130, 138, 160), (WIN_W // 2, 650))
 
     def wrap_text(self, text, font, maxw):
         """줄바꿈: 되도록 띄어쓰기에서 나누고(한 글자만 다음 줄로 떨어지지 않게), 띄어쓰기가 없으면 글자 단위로 나눈다."""
@@ -1317,6 +1339,15 @@ def record_line(rec):
     return f"최고 {rec['best_stage']}단계  |  최단 클리어 {best}  |  도전 {rec['attempts']}번"
 
 
+def music_for(g):
+    """지금 상태에 맞는 배경 음악 이름: 메뉴·설명서·전체 클리어는 메뉴곡, 게임 중은 주간/야간곡, 게임 오버는 조용히."""
+    if g.state in ("menu", "manual", "win"):
+        return "menu"
+    if g.state == "over":
+        return None
+    return "night" if is_night(g.stage) else "day"
+
+
 def main():
     pygame.init()
     screen = pygame.display.set_mode((WIN_W, WIN_H))
@@ -1324,6 +1355,7 @@ def main():
     clock = pygame.time.Clock()
     view = View(screen)
     game = Game(records_path=records.records_path())
+    audio = sound.Audio()
     buf = InputBuffer()
     running = True
     while running:
@@ -1334,12 +1366,15 @@ def main():
             elif e.type == pygame.MOUSEMOTION and game.state == "menu":
                 hit = menu_hit(e.pos)
                 if hit is not None:
+                    if game.menu_index != hit:
+                        audio.play("tick")
                     game.menu_index = hit
             elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
                 if game.state == "menu":
                     hit = menu_hit(e.pos)
                     if hit is not None:
                         game.menu_index = hit
+                        audio.play("select")
                         game.menu_activate()
                 elif game.state == "manual":
                     btn = manual_hit(e.pos, game.manual_page)
@@ -1350,12 +1385,17 @@ def main():
                     elif btn == "back":
                         game.to_menu()
             elif e.type == pygame.KEYDOWN:
-                if game.state == "menu":
+                if e.key == pygame.K_m:  # 어느 화면에서든 M: 소리 켜기/끄기
+                    view.show_toast("소리 끔" if audio.toggle_mute() else "소리 켬")
+                elif game.state == "menu":
                     if e.key in (pygame.K_UP, pygame.K_w):
                         game.menu_move(-1)
+                        audio.play("tick")
                     elif e.key in (pygame.K_DOWN, pygame.K_s):
                         game.menu_move(1)
+                        audio.play("tick")
                     elif e.key in (pygame.K_RETURN, pygame.K_SPACE):
+                        audio.play("select")
                         game.menu_activate()
                     elif e.key == pygame.K_ESCAPE:
                         running = False
@@ -1390,6 +1430,11 @@ def main():
         buf.tick(dt)
         game.update(dt, buf.candidates(pygame.key.get_pressed()))
         buf.moved(game.last_move_dir)
+        for ev in game.events:   # 게임 쪽에서 일어난 일을 소리로
+            audio.play(ev)
+        game.events.clear()
+        audio.set_track(music_for(game))
+        audio.update()
         view.draw(game)
         pygame.display.flip()
     pygame.quit()
