@@ -49,3 +49,32 @@ def save(path, rec):
         return True
     except OSError:
         return False
+
+
+def settings_path(rec_path):
+    """소리 크기 같은 설정 파일: 기록 파일과 같은 폴더의 settings.json."""
+    return os.path.join(os.path.dirname(rec_path) or ".", "settings.json")
+
+
+def load_settings(path, default=(4, 4)):
+    """(효과음 크기, 배경 음악 크기)를 읽는다. 없거나 이상하면 default."""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        vals = []
+        for key, d in (("sfx", default[0]), ("music", default[1])):
+            v = data.get(key) if isinstance(data, dict) else None
+            vals.append(v if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 10 else d)
+        return tuple(vals)
+    except (OSError, ValueError, AttributeError):
+        return tuple(default)
+
+
+def save_settings(path, sfx, music):
+    try:
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"sfx": int(sfx), "music": int(music)}, f)
+        return True
+    except OSError:
+        return False

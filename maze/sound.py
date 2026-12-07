@@ -167,7 +167,7 @@ _MENU_LEAD = [[("E5", 0, 2), ("C5", 2, 1), ("D5", 3, 1)], [("C5", 0, 2), ("A4", 
 
 
 def make_menu_music():
-    tr = _Track(86, 8)
+    tr = _Track(72, 8)
     for bar, (bass, chord) in enumerate(_MENU_BARS):
         b0 = bar * 4
         for nm in chord:  # 넓게 깔리는 화음
@@ -183,8 +183,8 @@ def make_menu_music():
 
 
 def make_day_music():
-    """주간: 빠르게 쫓기는 느낌(킥 + 하이햇 + 달리는 베이스)."""
-    tr = _Track(136, 8)
+    """주간: 쫓기는 느낌이되 너무 급하지 않게(킥 + 하이햇 + 달리는 베이스)."""
+    tr = _Track(112, 8)
     bars = [("D3", ["D4", "F4", "A4"]), ("Bb2", ["D4", "F4", "Bb4"]), ("F3", ["C4", "F4", "A4"]), ("C3", ["C4", "E4", "G4"])] * 2
     bars[7] = ("A2", ["C#4", "E4", "A4"])
     for bar, (bass, chord) in enumerate(bars):
@@ -203,7 +203,7 @@ def make_day_music():
 
 def make_night_music():
     """야간: 느리고 긴장되는 분위기(낮은 울림, 심장 박동 같은 킥, 띄엄띄엄 울리는 높은 음)."""
-    tr = _Track(92, 8)
+    tr = _Track(80, 8)
     bars = [("E2", ["E3", "G3", "B3"]), ("E2", ["E3", "G3", "B3"]), ("C2", ["C3", "E3", "G3"]), ("B1", ["B2", "D#3", "F3"])] * 2
     plinks = ["B5", "E6", "G5", "F#5", "B5", "D6", "E5", "F5"]
     for bar, (bass, chord) in enumerate(bars):
@@ -230,10 +230,17 @@ EVENT_SFX = {
 }
 
 
+MAX_LEVEL = 10
+DEFAULT_LEVEL = 4   # 처음 크기: 너무 크다는 의견을 받아 최대(10)의 40%
+
+
 class Audio:
     def __init__(self, enabled=True):
         self.ok = False
         self.muted = False
+        self.sfx_level = DEFAULT_LEVEL    # 효과음 크기 0~10
+        self.music_level = DEFAULT_LEVEL  # 배경 음악 크기 0~10
+        self.base = {}                    # 효과음별 기본 음량(크기 10일 때)
         self.want = None      # 틀고 싶은 곡 이름(없으면 조용)
         self.playing = None   # 실제로 틀고 있는 곡
         self.tracks = {}      # 이름 -> pygame Sound (뒤 스레드가 만들면 채워진다)
@@ -242,11 +249,17 @@ class Audio:
         if not enabled:
             return
         try:
-            pygame.mixer.init(RATE, -16, 1, 512)
+            # pygame.init()이 이미 기본값(44100Hz 스테레오)으로 믹서를 열어 놨을 수 있다. 그대로 두면 22050Hz 모노로 만든 소리가
+            # 4배 빠르고 높게(스테레오로 잘못 읽혀) 재생되므로, 반드시 닫고 우리 형식으로 다시 연다.
+            pygame.mixer.quit()
+            pygame.mixer.init(RATE, -16, 1, 512, allowedchanges=0)
+            if pygame.mixer.get_init()[:3] != (RATE, -16, 1):
+                raise RuntimeError("믹서 형식이 맞지 않음")
             pygame.mixer.set_num_channels(16)
             pygame.mixer.set_reserved(1)
             self.chan = pygame.mixer.Channel(0)
             self.sfx = make_sfx()
+            self.base = {k: v.get_volume() for k, v in self.sfx.items()}
             self.ok = True
         except Exception:
             self.ok = False
@@ -264,9 +277,20 @@ class Audio:
         """효과음 하나 재생(이벤트 이름 또는 효과음 이름)."""
         if not self.ok or self.muted:
             return
-        snd = self.sfx.get(EVENT_SFX.get(name, name))
-        if snd is not None:
+        key = EVENT_SFX.get(name, name)
+        snd = self.sfx.get(key)
+        if snd is not None and self.sfx_level > 0:
+            snd.set_volume(self.base[key] * self.sfx_level / MAX_LEVEL)
             snd.play()
+
+    def set_levels(self, sfx=None, music=None):
+        """효과음·배경 음악 크기를 0~10으로 바꾼다(범위를 벗어나면 잘라 맞춘다)."""
+        if sfx is not None:
+            self.sfx_level = max(0, min(MAX_LEVEL, int(sfx)))
+        if music is not None:
+            self.music_level = max(0, min(MAX_LEVEL, int(music)))
+        if self.ok:
+            self.chan.set_volume(self.music_level / MAX_LEVEL)
 
     def set_track(self, name):
         self.want = name
@@ -275,6 +299,7 @@ class Audio:
         """매 프레임 부른다: 틀고 싶은 곡이 바뀌었거나 이제 막 만들어졌으면 바꿔 튼다."""
         if not self.ok:
             return
+        self.chan.set_volume(self.music_level / MAX_LEVEL)
         target = None if self.muted else self.want
         if target == self.playing:
             return

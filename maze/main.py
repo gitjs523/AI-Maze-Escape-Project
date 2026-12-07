@@ -88,7 +88,7 @@ MANUAL_PAGES = [
         ("player", "이동", "방향키 또는 W A S D. 모퉁이 직전에 꺾을 방향키를 미리 눌러 두면 0.3초 동안 기억했다가, 꺾을 수 있게 되는 순간 자동으로 꺾습니다."),
         ("arrow", "화살 발사", "N 키. 마지막으로 누른 방향키 쪽으로 쏩니다. 화살이 있을 때만 쏠 수 있습니다."),
         ("bomb", "폭탄 던지기", "B 키. 마지막으로 누른 방향키 쪽으로 던집니다. 폭탄이 있을 때만 던질 수 있습니다."),
-        ("none", "시작 / 다음 단계 / 다시", "Enter 또는 스페이스. 게임 중 Esc 를 누르면 메뉴로 돌아갑니다."),
+        ("none", "시작 / 다음 단계 / 일시정지", "Enter 또는 스페이스. 게임 중 P 는 일시정지(소리 크기도 여기서 조절), M 은 소리 끄기·켜기, Esc 는 메뉴로 돌아가기입니다."),
         ("exit", "목표", "초록색 출구에 도착하면 다음 단계로 넘어갑니다. 총 %d단계를 모두 통과하면 전체 탈출 성공!" % FINAL_STAGE),
     ]),
     ("추격자 유형", [
@@ -122,6 +122,33 @@ MANUAL_PAGES = [
         ("none", "게임 오버", "잡히면 모든 추격자와 추격 경로가 다시 보입니다."),
     ]),
 ]
+
+
+PAUSE_LABELS = ["계속하기", "효과음", "배경 음악", "메뉴로 나가기"]
+PAUSE_PANEL = pygame.Rect(WIN_W // 2 - 300, 130, 600, 470)
+
+
+def pause_rects():
+    """일시정지 화면의 줄(버튼) 영역. 그리기와 마우스 판정에 같이 쓴다."""
+    w, h, gap = 480, 58, 16
+    x = (WIN_W - w) // 2
+    return [pygame.Rect(x, 262 + i * (h + gap), w, h) for i in range(len(PAUSE_LABELS))]
+
+
+def pause_bar(row):
+    """효과음·배경 음악 줄 안의 크기 막대 영역(클릭하면 그 위치로 크기가 정해진다)."""
+    return pygame.Rect(row.right - 262, row.y + 12, 240, 34)
+
+
+def pause_hit(pos):
+    """마우스 위치 → (줄 번호, 막대 위의 크기 값 또는 None). 아무 데도 아니면 (None, None)."""
+    for i, r in enumerate(pause_rects()):
+        if r.collidepoint(pos):
+            bar = pause_bar(r)
+            if i in (1, 2) and bar.inflate(8, 0).collidepoint(pos):
+                return i, max(0, min(10, round((pos[0] - bar.x) / bar.w * 10)))
+            return i, None
+    return None, None
 
 
 def menu_rects():
@@ -250,6 +277,8 @@ class Game:
         self.menu_index = 0      # 메뉴에서 선택된 버튼
         self.manual_page = 0     # 설명서 쪽 번호
         self.quit_requested = False  # 메뉴에서 '종료'를 골랐는지
+        self.paused = False      # 게임 중 일시정지(P)
+        self.pause_index = 0     # 일시정지 화면에서 선택한 줄
         self.start_stage()
 
     def start_stage(self):
@@ -403,6 +432,15 @@ class Game:
 
     def to_menu(self):
         self.state = "menu"
+        self.paused = False
+
+    def toggle_pause(self):
+        """게임 중이면 일시정지/계속하기를 바꾼다. 바뀌었으면 True."""
+        if self.state != "play":
+            return False
+        self.paused = not self.paused
+        self.pause_index = 0
+        return True
 
     def save_records(self):
         if self.records_path:
@@ -426,6 +464,7 @@ class Game:
     def next_stage(self):
         self.stage += 1
         self.start_stage()
+        self.paused = False
         self.state = "play"
         self.note_stage()
 
@@ -436,6 +475,7 @@ class Game:
         self.ammo = 0
         self.new_record = False
         self.start_stage()
+        self.paused = False
         self.state = "play"
         self.records["attempts"] += 1   # 새로 시작할 때마다 도전 1회
         self.save_records()
@@ -469,7 +509,7 @@ class Game:
 
     def fire(self):
         """바라보는 방향으로 화살을 쏜다. 쏘았으면 True."""
-        if self.state != "play" or self.ammo <= 0 or self.fire_cd > 0:
+        if self.state != "play" or self.paused or self.ammo <= 0 or self.fire_cd > 0:
             return False
         self.ammo -= 1
         self.fire_cd = FIRE_COOLDOWN
@@ -480,7 +520,7 @@ class Game:
 
     def fire_bomb(self):
         """바라보는 방향으로 폭탄을 던진다. 던졌으면 True."""
-        if self.state != "play" or self.bombs <= 0 or self.fire_cd > 0:
+        if self.state != "play" or self.paused or self.bombs <= 0 or self.fire_cd > 0:
             return False
         self.bombs -= 1
         self.fire_cd = FIRE_COOLDOWN
@@ -654,7 +694,7 @@ class Game:
     def update(self, dt, held_dir):
         """dt초 진행. held_dir은 이동을 시도할 방향 하나 또는 우선순위 목록 (없으면 None)."""
         self.last_move_dir = None
-        if self.state != "play":
+        if self.state != "play" or self.paused:
             return
         self.elapsed += dt
         self.fire_cd = max(0.0, self.fire_cd - dt)
@@ -739,6 +779,7 @@ class View:
         self._arrow_state = {}
         self._deco = None
         self._toast = None
+        self.levels = (4, 4)   # 일시정지 화면에 보여 줄 (효과음, 배경 음악) 크기
         self._deco_time = pygame.time.get_ticks() / 1000
         self._sparks = []
         self._blast_seen = set()
@@ -902,6 +943,8 @@ class View:
             self.text(self.font, f"{g.stage}단계에서 종료  |  주황색 선: 추격자가 따라온 길", TEXT_C, (WIN_W // 2, 370))
             self.text(self.font, "R 또는 Enter: 1단계부터 다시   |   Esc: 메뉴", PATH_C, (WIN_W // 2, 410))
             self.text(self.font, record_line(g.records), (170, 190, 230), (WIN_W // 2, 450))
+        if g.paused:
+            self.draw_pause(g)
         self.draw_toast()
 
     def draw_button(self, rect, label, selected):
@@ -975,6 +1018,25 @@ class View:
         for i in range(8, 0, -1):
             self.text(self.big, msg, dark if i > 3 else mid, (center[0] + i * 0.6, center[1] + i))
         self.text(self.big, msg, color, center)
+
+    def draw_pause(self, g):
+        self.panel(PAUSE_PANEL)
+        self.heading("일시정지", TEXT_C, (WIN_W // 2, 200))
+        for i, (r, label) in enumerate(zip(pause_rects(), PAUSE_LABELS)):
+            sel = i == g.pause_index
+            if i in (1, 2):
+                self.draw_button(r, "", sel)
+                top = r.move(0, 3 if sel else 0)
+                img = self.mid.render(label, True, TEXT_C if sel else (176, 184, 210))
+                self.screen.blit(img, img.get_rect(midleft=(r.x + 26, top.centery)))
+                bar, lvl = pause_bar(top), self.levels[i - 1]
+                for k in range(10):  # 10칸 막대: 채워진 만큼이 현재 크기
+                    cell = pygame.Rect(bar.x + k * 24, bar.y, 20, bar.h)
+                    pygame.draw.rect(self.screen, (PATH_C if sel else (120, 150, 230)) if k < lvl else (30, 34, 58), cell, border_radius=4)
+                    pygame.draw.rect(self.screen, (20, 24, 44), cell, 1, border_radius=4)
+            else:
+                self.draw_button(r, label, sel)
+        self.text(self.body, "위/아래: 선택   좌/우: 소리 크기   P 또는 Esc: 계속하기   M: 소리 끄기", (150, 160, 190), (WIN_W // 2, 578))
 
     def draw_menu(self, g):
         self.menu_background()
@@ -1341,7 +1403,7 @@ def record_line(rec):
 
 def music_for(g):
     """지금 상태에 맞는 배경 음악 이름: 메뉴·설명서·전체 클리어는 메뉴곡, 게임 중은 주간/야간곡, 게임 오버는 조용히."""
-    if g.state in ("menu", "manual", "win"):
+    if g.state in ("menu", "manual", "win"):   # (일시정지 중에는 상태가 play 그대로라 게임곡이 이어진다)
         return "menu"
     if g.state == "over":
         return None
@@ -1356,13 +1418,45 @@ def main():
     view = View(screen)
     game = Game(records_path=records.records_path())
     audio = sound.Audio()
+    settings_file = records.settings_path(records.records_path())
+    audio.set_levels(*records.load_settings(settings_file))
     buf = InputBuffer()
+
+    def set_level(row, value):
+        """일시정지 화면에서 효과음(1)·배경 음악(2) 크기를 바꾸고 저장한다. 효과음은 바꾼 크기로 한 번 들려 준다."""
+        value = max(0, min(10, value))
+        if row == 1:
+            audio.set_levels(sfx=value)
+            audio.play("pickup")
+        else:
+            audio.set_levels(music=value)
+        records.save_settings(settings_file, audio.sfx_level, audio.music_level)
+
     running = True
     while running:
         dt = min(clock.tick(60) / 1000.0, 0.1)
         for e in pygame.event.get():
             if e.type == pygame.QUIT:
                 running = False
+            elif e.type == pygame.WINDOWFOCUSLOST and game.state == "play" and not game.paused:
+                game.toggle_pause()   # 창을 벗어나면 자동으로 일시정지
+            elif e.type == pygame.MOUSEMOTION and game.paused:
+                row, val = pause_hit(e.pos)
+                if row is not None:
+                    game.pause_index = row
+                    if e.buttons[0] and val is not None:   # 막대 위에서 누른 채 끌면 크기가 따라온다
+                        set_level(row, val)
+            elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1 and game.paused:
+                row, val = pause_hit(e.pos)
+                if row is not None:
+                    game.pause_index = row
+                    if val is not None:
+                        set_level(row, val)
+                    elif row == 0:
+                        game.toggle_pause()
+                    elif row == 3:
+                        audio.play("select")
+                        game.to_menu()
             elif e.type == pygame.MOUSEMOTION and game.state == "menu":
                 hit = menu_hit(e.pos)
                 if hit is not None:
@@ -1387,6 +1481,27 @@ def main():
             elif e.type == pygame.KEYDOWN:
                 if e.key == pygame.K_m:  # 어느 화면에서든 M: 소리 켜기/끄기
                     view.show_toast("소리 끔" if audio.toggle_mute() else "소리 켬")
+                elif game.paused:
+                    n = len(PAUSE_LABELS)
+                    if e.key in (pygame.K_UP, pygame.K_w):
+                        game.pause_index = (game.pause_index - 1) % n
+                        audio.play("tick")
+                    elif e.key in (pygame.K_DOWN, pygame.K_s):
+                        game.pause_index = (game.pause_index + 1) % n
+                        audio.play("tick")
+                    elif e.key in (pygame.K_LEFT, pygame.K_a, pygame.K_RIGHT, pygame.K_d) and game.pause_index in (1, 2):
+                        step = 1 if e.key in (pygame.K_RIGHT, pygame.K_d) else -1
+                        set_level(game.pause_index, (audio.sfx_level if game.pause_index == 1 else audio.music_level) + step)
+                    elif e.key in (pygame.K_RETURN, pygame.K_SPACE):
+                        if game.pause_index == 0:
+                            game.toggle_pause()
+                        elif game.pause_index == 3:
+                            audio.play("select")
+                            game.to_menu()
+                    elif e.key in (pygame.K_p, pygame.K_ESCAPE):
+                        game.toggle_pause()
+                elif e.key == pygame.K_p and game.state == "play":
+                    game.toggle_pause()
                 elif game.state == "menu":
                     if e.key in (pygame.K_UP, pygame.K_w):
                         game.menu_move(-1)
@@ -1435,6 +1550,7 @@ def main():
         game.events.clear()
         audio.set_track(music_for(game))
         audio.update()
+        view.levels = (audio.sfx_level, audio.music_level)
         view.draw(game)
         pygame.display.flip()
     pygame.quit()

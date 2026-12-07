@@ -925,15 +925,18 @@ def test_sound_module_builds_everything_and_events_map_to_sounds():
     os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
     import sound
     from main import music_for
+    pygame.init()    # 실제 게임처럼 pygame.init()이 먼저 믹서를 기본값(44100Hz 스테레오)으로 열어 둔 상태에서 시작
     a = sound.Audio()
     if not a.ok:     # 소리 장치를 못 여는 환경이면 건너뜀(게임은 조용히 돈다)
         return
+    assert pygame.mixer.get_init()[:3] == (sound.RATE, -16, 1)   # 우리 형식(22050Hz 모노)으로 다시 열렸는지: 아니면 소리가 4배 빠르게 재생된다
     for ev, name in sound.EVENT_SFX.items():
         assert name in a.sfx, (ev, name)
     assert {"tick", "select"} <= set(a.sfx)
     for name, fn in sound.MAKERS.items():
         snd = fn()
-        assert 8 < snd.get_length() < 40, (name, snd.get_length())
+        assert 14 < snd.get_length() < 40, (name, snd.get_length())
+    assert all(s.get_length() < 2.0 for s in a.sfx.values())
     g = make_corridor_game()
     g.stage = 3
     assert music_for(g) == "day"
@@ -945,6 +948,76 @@ def test_sound_module_builds_everything_and_events_map_to_sounds():
     assert music_for(g) == "menu"
     a.play("explode")        # 예외 없이 재생
     assert a.toggle_mute() is True and a.toggle_mute() is False
+
+
+def test_pause_freezes_everything_and_resumes():
+    g = make_corridor_game()
+    g.grace = 0
+    g.chasers = [Mover((4, 3))]
+    g.ammo, g.bombs, g.facing = 1, 1, RIGHT
+    assert g.toggle_pause() is True and g.paused
+    before = (g.elapsed, g.player.pos, g.chasers[0].pos, g.grace)
+    g.update(1.0, [RIGHT])
+    assert (g.elapsed, g.player.pos, g.chasers[0].pos, g.grace) == before
+    assert g.fire() is False and g.fire_bomb() is False and g.arrows == [] and g.bomb_shots == []
+    assert g.toggle_pause() is True and not g.paused
+    g.update(0.2, [RIGHT])
+    assert g.player.pos == (2, 1) and g.elapsed > 0
+
+
+def test_pause_only_in_play_and_resets_on_leaving():
+    g = make_corridor_game()
+    g.state = "menu"
+    assert g.toggle_pause() is False and not g.paused
+    g.state = "play"
+    g.toggle_pause()
+    g.to_menu()
+    assert not g.paused and g.state == "menu"
+    g.state = "play"
+    g.toggle_pause()
+    g.restart()
+    assert not g.paused
+    g.toggle_pause()
+    g.state = "clear"
+    g.next_stage()
+    assert not g.paused
+
+
+def test_pause_screen_hit_areas_and_volume_levels():
+    from main import pause_rects, pause_bar, pause_hit
+    rows = pause_rects()
+    assert pause_hit(rows[0].center) == (0, None) and pause_hit(rows[3].center) == (3, None)
+    bar = pause_bar(rows[1])
+    assert pause_hit((bar.x + 1, bar.centery)) == (1, 0)
+    assert pause_hit((bar.right - 1, bar.centery)) == (1, 10)
+    assert pause_hit((bar.centerx, bar.centery))[1] == 5
+    assert pause_hit((2, 2)) == (None, None)
+    assert pause_hit((rows[2].x + 5, rows[2].centery)) == (2, None)      # 막대 밖은 줄만 선택
+
+
+def test_audio_levels_clamp_and_settings_file(tmp_path=None):
+    import os, tempfile
+    os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
+    import sound, records
+    a = sound.Audio()
+    assert (a.sfx_level, a.music_level) == (4, 4)
+    a.set_levels(sfx=99, music=-3)
+    assert (a.sfx_level, a.music_level) == (10, 0)
+    a.set_levels(sfx=3)
+    assert (a.sfx_level, a.music_level) == (3, 0)
+    d = tempfile.mkdtemp()
+    path = records.settings_path(os.path.join(d, "records.json"))
+    assert records.load_settings(path) == (4, 4)                      # 파일이 없으면 기본값
+    assert records.save_settings(path, 7, 2) and records.load_settings(path) == (7, 2)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write('{"sfx": 99, "music": "x"}')
+    assert records.load_settings(path) == (4, 4)                      # 이상한 값은 기본값
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("깨진 파일")
+    assert records.load_settings(path) == (4, 4)
+    if a.ok:   # 크기 0이면 효과음이 안 난다(예외 없이)
+        a.set_levels(sfx=0)
+        a.play("explode")
 
 
 def test_stage_params_grow_and_cap():

@@ -29,6 +29,12 @@ key(pygame.K_n)                          # 화살이 없을 때 발사: 아무 �
 key(pygame.K_b)                          # 폭탄이 없을 때 던지기: 아무 일도 없어야 함
 key(pygame.K_m)                          # 소리 끄기
 key(pygame.K_m)                          # 소리 켜기
+key(pygame.K_p)                          # 일시정지
+key(pygame.K_DOWN)
+key(pygame.K_RIGHT)                      # 효과음 크기 올리기
+key(pygame.K_DOWN)
+key(pygame.K_LEFT)                       # 배경 음악 크기 내리기
+key(pygame.K_p)                          # 계속하기
 key(pygame.K_ESCAPE)                     # 게임 중 Esc: 메뉴로
 key(pygame.K_RETURN)                     # 선택은 여전히 '게임 시작하기'일 수도 있고 '설명서'일 수도 있음: 어느 쪽이든 안전해야 함
 key(pygame.K_ESCAPE)
