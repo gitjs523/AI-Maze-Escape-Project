@@ -642,6 +642,9 @@ class View:
         self._glow_cache = {}
         self._vig_cache = {}
         self._light_cache = {}
+        self._arrow_state = {}
+        self._sparks = []
+        self._fx_time = pygame.time.get_ticks() / 1000
 
     def text(self, font, msg, color, center):
         img = font.render(msg, True, color)
@@ -748,11 +751,7 @@ class View:
         if g.state == "play" and g.ammo > 0:  # 화살을 들고 있으면 바라보는 쪽에 조준점 표시
             fx, fy = g.facing
             pygame.draw.circle(s, ITEM_C["arrow"], (pc[0] + fx * ts * 0.55, pc[1] + fy * ts * 0.55), max(2, ts // 8))
-        for a in g.arrows:  # 날아가는 화살
-            c0 = center((a["x"], a["y"]))
-            dx, dy = a["d"]
-            pygame.draw.line(s, ITEM_C["arrow"], (c0[0] - dx * ts * 0.45, c0[1] - dy * ts * 0.45),
-                             (c0[0] + dx * ts * 0.25, c0[1] + dy * ts * 0.25), max(2, ts // 6))
+        self.draw_arrow_fx(g, center, ts)
 
         area = pygame.Rect(ox, oy, ts * cols, ts * rows)
         if g.flashlight_on():
@@ -887,6 +886,89 @@ class View:
         dark.blit(mask, (pc[0] - area.x - key, pc[1] - area.y - key), special_flags=pygame.BLEND_RGBA_SUB)
         self.screen.blit(dark, area.topleft)
 
+    def draw_arrow(self, c, d, length, shadow=True):
+        """입체 화살: 바닥 그림자 + 몸통 + 반짝이는 화살촉 + 붉은 깃. d는 날아가는 방향."""
+        s = self.screen
+        dx, dy = d
+        px, py = -dy, dx
+        half = length / 2
+        tail = (c[0] - dx * half, c[1] - dy * half)
+        tip = (c[0] + dx * half, c[1] + dy * half)
+        head = length * 0.34
+        base = (tip[0] - dx * head, tip[1] - dy * head)
+        if shadow:  # 공중에 떠 있는 느낌: 그림자는 아래로 떨어져 있다
+            self.draw_shadow((c[0], c[1] + length * 0.55), abs(dx) * length * 0.8 + length * 0.25, abs(dy) * length * 0.8 + length * 0.18, 110)
+        w = max(2, int(length * 0.1))
+        pygame.draw.line(s, (120, 80, 40), tail, base, w + 1)
+        pygame.draw.line(s, (214, 168, 96), (tail[0] - px * 0.6, tail[1] - py * 0.6), (base[0] - px * 0.6, base[1] - py * 0.6), max(1, w - 1))
+        for sgn in (-1, 1):  # 깃
+            p0 = (tail[0] + dx * length * 0.28, tail[1] + dy * length * 0.28)
+            p1 = (tail[0] - dx * length * 0.08 + px * sgn * length * 0.19, tail[1] - dy * length * 0.08 + py * sgn * length * 0.19)
+            p2 = (tail[0] + dx * length * 0.1, tail[1] + dy * length * 0.1)
+            pygame.draw.polygon(s, (235, 80, 80) if sgn > 0 else (200, 55, 60), [p0, p1, p2])
+        hw = length * 0.2
+        pygame.draw.polygon(s, (190, 150, 30), [tip, (base[0] + px * hw, base[1] + py * hw), (base[0] - px * hw, base[1] - py * hw)])
+        pygame.draw.polygon(s, (255, 240, 130), [tip, (base[0] + px * hw, base[1] + py * hw), (base[0] - dx * head * 0.15, base[1] - dy * head * 0.15)])
+
+    def draw_arrow_fx(self, g, center, ts):
+        """날아가는 화살(꼬리 잔상 포함), 발사 때 번쩍임, 맞거나 벽에 닿을 때 튀는 불꽃."""
+        now = pygame.time.get_ticks() / 1000
+        dt = max(0.0, min(0.05, now - self._fx_time))
+        self._fx_time = now
+        live = {}
+        for a in g.arrows:
+            k = id(a)
+            old = self._arrow_state.get(k)
+            if old is None:  # 새 화살 = 방금 발사: 플레이어 앞에서 번쩍
+                self.add_sparks((a["x"] + a["d"][0] * 0.4, a["y"] + a["d"][1] * 0.4), 6, 3.5, (255, 240, 150), a["d"])
+                old = {"trail": []}
+            old["trail"].append((a["x"], a["y"]))
+            del old["trail"][:-7]
+            old["pos"] = (a["x"], a["y"])
+            old["d"] = a["d"]
+            live[k] = old
+        for k, st in self._arrow_state.items():  # 사라진 화살 = 명중 또는 벽에 닿음: 불꽃
+            if k not in live and g.state == "play":
+                self.add_sparks(st["pos"], 18, 5.5, (255, 215, 90), None)
+        self._arrow_state = live
+        for st in live.values():
+            tr = st["trail"]
+            pts = [center(q) for q in tr]
+            for i in range(len(pts) - 1):  # 꼬리: 오래될수록 가늘고 어둡게(바닥색에 섞임)
+                f = (i + 1) / len(pts)
+                col = tuple(int(b + (v - b) * f * 0.9) for b, v in zip(FLOOR_C, (255, 225, 120)))
+                pygame.draw.line(self.screen, col, pts[i], pts[i + 1], max(1, int(ts * 0.16 * f)))
+            for i, q in enumerate(pts[:-1]):
+                f = (i + 1) / len(pts)
+                self.draw_glow(q, max(4, int(ts * 0.3 * f)), (255, 225, 120), int(200 * f))
+            x, y = st["pos"]
+            self.draw_arrow(center((x, y)), st["d"], ts * 0.95)
+        alive = []
+        for sp in self._sparks:
+            sp["life"] -= dt
+            if sp["life"] <= 0:
+                continue
+            sp["x"] += sp["vx"] * dt
+            sp["y"] += sp["vy"] * dt
+            sp["vx"] *= 0.9
+            sp["vy"] *= 0.9
+            f = sp["life"] / sp["max"]
+            col = tuple(int(v * (0.4 + 0.6 * f)) for v in sp["col"])
+            pygame.draw.circle(self.screen, col, center((sp["x"], sp["y"])), max(1.0, ts * 0.16 * f))
+            alive.append(sp)
+        self._sparks = alive
+
+    def add_sparks(self, pos, n, speed, col, bias):
+        for _ in range(n):
+            ang = random.uniform(0, math.tau)
+            sp = random.uniform(0.4, 1.0) * speed
+            vx, vy = math.cos(ang) * sp, math.sin(ang) * sp
+            if bias:  # 발사 불꽃은 나가는 방향으로 더 많이
+                vx += bias[0] * speed
+                vy += bias[1] * speed
+            life = random.uniform(0.25, 0.5)
+            self._sparks.append({"x": pos[0], "y": pos[1], "vx": vx, "vy": vy, "life": life, "max": life, "col": col})
+
     def draw_shadow(self, c, w, h, alpha):
         """바닥에 깔리는 타원 그림자(중심 c). 같은 크기는 한 번만 만든다."""
         key = (int(w), int(h), alpha)
@@ -948,8 +1030,7 @@ class View:
             pygame.draw.circle(s, col, c, r, max(2, int(ts // 7)))
             pygame.draw.circle(s, col, c, r * 0.3)
             return
-        pygame.draw.polygon(s, col, [(c[0], c[1] - r), (c[0] - r * 0.7, c[1] + r * 0.1), (c[0] + r * 0.7, c[1] + r * 0.1)])
-        pygame.draw.rect(s, col, (c[0] - r * 0.18, c[1], r * 0.36, r))
+        self.draw_arrow(c, (0.7071, -0.7071), r * 2.5, shadow=False)
 
     def draw_effects(self, g):
         """위쪽 정보줄에 가진 화살 수를 표시한다."""
