@@ -7,7 +7,7 @@ import sys
 os.environ["SDL_VIDEODRIVER"] = "dummy"
 sys.path.insert(0, os.path.dirname(__file__))
 from main import (Game, stage_params, PLAYER_STEP, GRACE, InputBuffer, KEY_DIRS, FINAL_STAGE, REF_PLAYER_STEP,
-                  HUMAN_STEP, HUMAN_DELAY, slack_window, Item, item_kinds, RESPAWN_TIME, Mover, ARROW_PER_ITEM, ARROW_MAX, FIRE_COOLDOWN, PATROL_DETECT, PATROL_LOSE, PATROL_LEN, GUARD_DETECT, GUARD_LOSE, ROLE_ORDER, is_night, flash_radius, record_line, SHIELD_GRACE, SHIELD_FROM, stage_keys, KEY_FROM, ITEM_RESPAWN_TIME, ITEM_RESPAWN_FAR)
+                  HUMAN_STEP, HUMAN_DELAY, slack_window, Item, item_kinds, RESPAWN_TIME, Mover, ARROW_PER_ITEM, ARROW_MAX, FIRE_COOLDOWN, PATROL_DETECT, PATROL_LOSE, PATROL_LEN, GUARD_DETECT, GUARD_LOSE, ROLE_ORDER, is_night, flash_radius, record_line, SHIELD_GRACE, SHIELD_FROM, stage_keys, KEY_FROM, ITEM_RESPAWN_TIME, ITEM_RESPAWN_FAR, BOMB_FROM, BOMB_MAX, BOMB_RANGE, BOMB_RADIUS)
 import pygame
 from logic import is_floor, place_items, distances_from, bfs_distances, route_nodes, astar, safe_path_exists, shortest_routes_safe, route_slack, chaser_slack_map, generate_maze, farthest_floor
 
@@ -307,7 +307,8 @@ def test_respawned_chaser_appears_far_from_player():
 def test_item_kinds_by_stage():
     assert SHIELD_FROM == 3
     assert item_kinds(1) == [] and item_kinds(2) == ["arrow"] and item_kinds(3) == ["arrow", "shield"]
-    assert item_kinds(4) == ["arrow", "arrow", "shield"] and item_kinds(10) == ["arrow", "arrow", "shield"]
+    assert item_kinds(4) == ["arrow", "arrow", "shield"] and BOMB_FROM == 5
+    assert item_kinds(5) == ["arrow", "arrow", "shield", "bomb"] and item_kinds(10) == item_kinds(5)
 
 
 def shield_game():
@@ -754,6 +755,8 @@ def test_manual_numbers_match_the_game_rules():
     assert "2단계부터 1개, 4단계부터 2개" in text
     assert f"{PATROL_DETECT}칸 안으로" in text and f"{PATROL_LOSE}칸 넘게" in text
     assert f"{int(RESPAWN_TIME)}초 뒤" in text
+    assert f"{BOMB_FROM}단계부터 나옵니다" in text and f"최대 {BOMB_MAX}개" in text and f"{BOMB_RANGE}칸을 날아가면" in text
+    assert f"걸어서 {BOMB_RADIUS}칸 안" in text
 
 
 def test_place_items_helper_basic():
@@ -770,6 +773,111 @@ def test_restart_resets():
     g.stage = 5
     g.restart()
     assert g.stage == 1 and g.state == "play"
+
+
+def make_long_corridor(n=16):
+    g = make_corridor_game()
+    g.grid = [[1] * (n + 2), [1] + [0] * n + [1], [1] * (n + 2)]
+    g.exit = (n, 1)
+    return g
+
+
+def run_until_blast(g, limit=3.0):
+    """폭발 연출이 시작될 때까지 조금씩 진행한다(한 번에 오래 돌리면 연출이 끝나 사라지므로)."""
+    t = 0.0
+    while not g.blasts and t < limit:
+        g.update(0.02, None)
+        t += 0.02
+
+
+def test_bomb_needs_stock_and_has_cooldown():
+    g = make_corridor_game()
+    g.bombs = 0
+    assert g.fire_bomb() is False and g.bomb_shots == []
+    g.bombs = 2
+    assert g.fire_bomb() is True and g.bombs == 1 and len(g.bomb_shots) == 1
+    assert g.fire_bomb() is False and g.bombs == 1          # 쿨다운 중(화살과 같이 쓴다)
+
+
+def test_bomb_kills_all_chasers_within_walking_radius_only():
+    g = make_long_corridor()
+    g.bombs = 1
+    g.facing = RIGHT
+    g.chasers = [Mover((5, 1)), Mover((6, 1)), Mover((7, 1)), Mover((8, 1))]   # 앞 칸이 (5,1)에서 터진다고 치면 범위는 3~7
+    g.respawns, g.kills = [], 0
+    g.explode((5, 1))
+    assert sorted(c.pos for c in g.chasers) == [(8, 1)], [c.pos for c in g.chasers]
+    assert g.kills == 3 and len(g.respawns) == 3 and g.state == "play"
+    assert BOMB_RADIUS == 2
+
+
+def test_bomb_blast_does_not_reach_through_walls():
+    g = make_corridor_game()
+    g.grid = [[1] * 5, [1, 0, 0, 0, 1], [1, 1, 1, 0, 1], [1, 0, 0, 0, 1], [1] * 5]    # U자: 위 복도와 아래 복도는 벽 하나 사이
+    g.chasers = [Mover((1, 3))]       # (1,1)에서 직선으로는 2칸이지만 걸어서는 6칸
+    g.explode((1, 1))
+    assert len(g.chasers) == 1
+    g.explode((3, 1))                 # (3,1) -> (3,2) -> (3,3): 걸어서 2칸이라 (3,3)은 맞지만 (1,3)은 4칸
+    assert len(g.chasers) == 1
+    g.chasers.append(Mover((3, 3)))
+    g.explode((3, 1))
+    assert [c.pos for c in g.chasers] == [(1, 3)]
+
+
+def test_bomb_flies_to_range_limit_then_explodes_and_player_is_safe():
+    g = make_long_corridor()
+    g.bombs = 1
+    g.facing = RIGHT
+    g.player.pos = g.player.prev = (1, 1)
+    g.fire_bomb()
+    g.update(0.2, None)
+    assert g.bomb_shots and g.blasts == []
+    run_until_blast(g)
+    assert g.bomb_shots == [] and g.blasts and g.blasts[0]["pos"] == (1 + BOMB_RANGE, 1), g.blasts
+    assert "explode" in g.events and g.state == "play"
+    g.update(1.0, None)
+    assert g.blasts == []              # 연출이 끝나면 사라진다
+
+
+def test_bomb_explodes_at_wall_and_on_chaser_and_player_in_blast_is_not_hurt():
+    g = make_long_corridor(6)
+    g.bombs = 1
+    g.facing = RIGHT
+    g.fire_bomb()
+    run_until_blast(g)                # 사거리(8)보다 복도(6)가 짧아 벽 앞 마지막 칸에서 터진다
+    assert g.blasts and g.blasts[0]["pos"] == (6, 1)
+    g = make_long_corridor()
+    g.bombs = 1
+    g.facing = RIGHT
+    g.chasers = [Mover((4, 1))]
+    g.fire_bomb()
+    g.update(0.3, None)               # 추격자에게 닿는 순간 터지고, 범위 안에 선 플레이어(1,1)는 멀어서 무사
+    assert g.chasers == [] and g.state == "play"
+    g = make_long_corridor()
+    g.chasers = [Mover((3, 1))]
+    g.player.pos = g.player.prev = (2, 1)
+    g.explode((2, 1))                 # 플레이어가 자기 폭발 한가운데에 있어도 다치지 않는다
+    assert g.chasers == [] and g.state == "play"
+
+
+def test_bomb_pickup_is_capped_and_respawns():
+    g = make_corridor_game()
+    g.bombs = BOMB_MAX
+    g.items = [Item("bomb", (1, 1))]
+    g.item_respawns = []
+    g.pickup()
+    assert g.bombs == BOMB_MAX and g.items == [] and g.item_respawns == [[ITEM_RESPAWN_TIME, "bomb"]]
+
+
+def test_bombs_reset_each_stage():
+    g = Game(random.Random(0))
+    g.state = "play"
+    g.stage = 5
+    g.start_stage()
+    g.bombs = 2
+    g.bomb_shots = [{"x": 1.0, "y": 1.0, "d": RIGHT, "tile": (1, 1), "left": 3.0}]
+    g.next_stage()
+    assert g.bombs == 0 and g.bomb_shots == []
 
 
 def test_stage_params_grow_and_cap():

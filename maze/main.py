@@ -30,7 +30,7 @@ GUARD_C = (190, 110, 255)  # 길목 차단형 추격자(길목을 막고 선 중
 EXIT_C = (90, 230, 130)
 PATH_C = (255, 180, 80)
 TEXT_C = (235, 238, 245)
-ITEM_C = {"arrow": (255, 220, 70), "shield": (90, 200, 255), "key": (200, 255, 90)}
+ITEM_C = {"arrow": (255, 220, 70), "shield": (90, 200, 255), "key": (200, 255, 90), "bomb": (255, 120, 50)}
 
 PLAYER_STEP = 0.13  # 플레이어가 한 칸 가는 시간(초). 시험 중: 이전 값 0.11(9.1칸/초) → 0.13(7.7칸/초)
 GRACE = 2.0         # 단계 시작 후 추격자가 출발하기까지 (초)
@@ -48,6 +48,12 @@ ITEM_RESPAWN_FAR = 10      # 다시 나타나는 곳은 플레이어에게서 �
 SHIELD_FROM = 3      # 이 단계부터 방패 아이템이 나온다
 ARROW_HIT_RADIUS = 0.6  # 화살과 추격자의 화면상 거리가 이 값(칸) 이하이면 맞은 것
 FIRE_COOLDOWN = 0.4  # 발사 후 다음 발사까지(초)
+BOMB_FROM = 5        # 이 단계부터 폭탄 아이템이 나온다
+BOMB_MAX = 2         # 한 번에 들 수 있는 폭탄 수
+BOMB_SPEED = 13.0    # 폭탄이 날아가는 속도(칸/초)
+BOMB_RANGE = 8       # 폭탄 사거리(칸): 이만큼 날아가면 그 자리에서 터진다
+BOMB_RADIUS = 2      # 폭발 범위: 터진 칸에서 '걸어서' 이 칸 안(벽 너머는 제외)의 추격자는 모두 쓰러진다
+BOMB_BLAST_TIME = 0.6  # 폭발 연출이 화면에 남는 시간(초)
 PATROL_DETECT = 8    # 순찰형 추격자가 플레이어를 발견하는 거리(걸어서 칸 수)
 PATROL_LOSE = 14     # 쫓다가 이 거리보다 멀어지면 놓치고 순찰로 돌아감
 PATROL_LEN = (8, 14)  # 순찰 구간 길이(두 지점 사이 걸어서 칸 수)
@@ -80,6 +86,7 @@ MANUAL_PAGES = [
     ("조작키", [
         ("player", "이동", "방향키 또는 W A S D. 모퉁이 직전에 꺾을 방향키를 미리 눌러 두면 0.3초 동안 기억했다가, 꺾을 수 있게 되는 순간 자동으로 꺾습니다."),
         ("arrow", "화살 발사", "N 키. 마지막으로 누른 방향키 쪽으로 쏩니다. 화살이 있을 때만 쏠 수 있습니다."),
+        ("bomb", "폭탄 던지기", "B 키. 마지막으로 누른 방향키 쪽으로 던집니다. 폭탄이 있을 때만 던질 수 있습니다."),
         ("none", "시작 / 다음 단계 / 다시", "Enter 또는 스페이스. 게임 중 Esc 를 누르면 메뉴로 돌아갑니다."),
         ("exit", "목표", "초록색 출구에 도착하면 다음 단계로 넘어갑니다. 총 %d단계를 모두 통과하면 전체 탈출 성공!" % FINAL_STAGE),
     ]),
@@ -94,6 +101,12 @@ MANUAL_PAGES = [
         ("none", "추격자 재등장", "쓰러진 추격자는 %d초 뒤 플레이어에게서 먼 곳에 다시 나타납니다. 일직선 복도에서 노려 보세요." % int(RESPAWN_TIME)),
         ("shield", "방패", "%d단계부터 나옵니다. 먹으면 하늘색 고리가 생기고, 추격자에게 닿아도 한 번은 막아 줍니다. 깨진 뒤 %.1f초는 잡히지 않으니 그 사이에 도망치세요." % (SHIELD_FROM, SHIELD_GRACE)),
         ("none", "등장 위치", "화살은 2단계부터 1개, 4단계부터 2개. 길에서 조금 벗어난 곳에 있어서 먹으려면 돌아가야 합니다. 먹은 화살·방패는 약 %d초 뒤 먼 곳에 다시 나타납니다. 남은 아이템은 다음 단계로 가져가지 않습니다." % int(ITEM_RESPAWN_TIME)),
+    ]),
+    ("폭탄", [
+        ("bomb", "폭탄", "%d단계부터 나옵니다. 먹으면 폭탄 1개(최대 %d개). B 키로 던지면 날아가다가 추격자에 닿거나, 벽 앞에서, 또는 %d칸을 날아가면 터집니다." % (BOMB_FROM, BOMB_MAX, BOMB_RANGE)),
+        ("none", "폭발 범위", "터진 곳에서 걸어서 %d칸 안에 있는 추격자는 모두 쓰러집니다. 벽 너머는 닿지 않으니, 벽을 돌아가야 하는 곳의 추격자는 안전합니다. 내 폭탄에 나는 다치지 않습니다." % BOMB_RADIUS),
+        ("none", "화살과의 차이", "화살은 한 줄로 날아가 맨 앞의 한 명만 쓰러뜨리고, 폭탄은 모여 있는 여럿을 한꺼번에 쓰러뜨립니다. 쓰러진 추격자는 %d초 뒤 다시 나타납니다." % int(RESPAWN_TIME)),
+        ("none", "다시 나타남", "먹은 폭탄도 약 %d초 뒤 먼 곳에 다시 나타납니다. 단계가 바뀌면 남은 폭탄은 사라집니다." % int(ITEM_RESPAWN_TIME)),
     ]),
     ("열쇠와 출구", [
         ("key", "열쇠", "%d단계부터 미로 곳곳에 열쇠가 있습니다. 길에서 벗어난 곳까지 돌아다니며 모두 모아야 출구가 열립니다." % KEY_FROM),
@@ -149,7 +162,11 @@ def item_kinds(stage):
     if stage < 2:
         return []
     kinds = ["arrow"] if stage < 4 else ["arrow", "arrow"]
-    return kinds + ["shield"] if stage >= SHIELD_FROM else kinds
+    if stage >= SHIELD_FROM:
+        kinds = kinds + ["shield"]
+    if stage >= BOMB_FROM:
+        kinds = kinds + ["bomb"]
+    return kinds
 
 
 def stage_keys(stage):
@@ -225,6 +242,8 @@ class Game:
         self.total_time = 0.0  # 지금까지 깬 단계들에 걸린 시간 합계
         self.kills = 0         # 이번 도전에서 처치한 추격자 수
         self.ammo = 0          # 가진 화살 수
+        self.bombs = 0         # 가진 폭탄 수
+        self.events = []       # 소리·연출용 사건 알림("fire", "bomb", "explode" ...): 화면 쪽이 가져가서 비운다
         self.facing = (1, 0)   # 바라보는 방향 (화살이 나가는 방향)
         self.state = "menu"  # menu / manual / play / clear / win / over
         self.menu_index = 0      # 메뉴에서 선택된 버튼
@@ -289,6 +308,9 @@ class Game:
         self._reach = {}
         self.ammo = 0       # 화살은 단계마다 새로 시작한다 (남은 화살을 다음 단계로 가져가지 않음)
         self.arrows = []    # 날아가는 화살들
+        self.bombs = 0      # 폭탄도 단계마다 새로 시작
+        self.bomb_shots = []  # 날아가는 폭탄들
+        self.blasts = []      # 폭발 연출 [{'pos': 칸, 'age': 지난 시간}]
         self.fire_cd = 0.0  # 다음 발사까지 남은 시간
         self.item_respawns = []   # 먹은 아이템이 다시 나타나기까지 [남은 시간, 종류] 목록
         self.shield = False       # 방패를 들고 있는지 (단계가 바뀌면 초기화)
@@ -433,6 +455,9 @@ class Game:
                 elif it.kind == "shield":
                     self.shield = True
                     self.item_respawns.append([ITEM_RESPAWN_TIME, "shield"])
+                elif it.kind == "bomb":
+                    self.bombs = min(BOMB_MAX, self.bombs + 1)
+                    self.item_respawns.append([ITEM_RESPAWN_TIME, "bomb"])
                 elif it.kind == "key":
                     self.keys_got += 1   # 열쇠는 다시 나오지 않는다
 
@@ -449,6 +474,65 @@ class Game:
         px, py = self.player.pos
         self.arrows.append({"x": float(px), "y": float(py), "d": self.facing, "tile": (px, py)})
         return True
+
+    def fire_bomb(self):
+        """바라보는 방향으로 폭탄을 던진다. 던졌으면 True."""
+        if self.state != "play" or self.bombs <= 0 or self.fire_cd > 0:
+            return False
+        self.bombs -= 1
+        self.fire_cd = FIRE_COOLDOWN
+        px, py = self.player.pos
+        self.bomb_shots.append({"x": float(px), "y": float(py), "d": self.facing, "tile": (px, py), "left": float(BOMB_RANGE)})
+        self.events.append("bomb")
+        return True
+
+    def blast_tiles(self, center):
+        """폭발 범위: center에서 걸어서 BOMB_RADIUS칸 안의 길 칸들(벽을 돌아가야 하는 곳은 제외)."""
+        seen, frontier = {center: 0}, [center]
+        while frontier:
+            cur = frontier.pop(0)
+            if seen[cur] >= BOMB_RADIUS:
+                continue
+            for n in neighbors(self.grid, cur):
+                if n not in seen:
+                    seen[n] = seen[cur] + 1
+                    frontier.append(n)
+        return set(seen)
+
+    def explode(self, tile):
+        """tile에서 폭탄이 터진다: 범위 안의 추격자는 모두 쓰러진다. 플레이어는 다치지 않는다."""
+        area = self.blast_tiles(tile)
+        for c in list(self.chasers):
+            dx, dy = c.draw_pos()
+            if c.pos in area or (int(math.floor(dx + 0.5)), int(math.floor(dy + 0.5))) in area:
+                self.kill_chaser(c)
+        self.blasts.append({"pos": tile, "age": 0.0})
+        self.events.append("explode")
+
+    def advance_bombs(self, dt):
+        """폭탄을 날린다: 추격자에 닿거나, 벽 앞에 닿거나, 사거리를 다 쓰면 그 자리에서 터진다."""
+        for b in list(self.bomb_shots):
+            dist = BOMB_SPEED * dt
+            while dist > 0 and b in self.bomb_shots:
+                step = min(0.25, dist, b["left"])
+                dist -= step
+                b["left"] -= step
+                nx, ny = b["x"] + b["d"][0] * step, b["y"] + b["d"][1] * step
+                tile = (int(math.floor(nx + 0.5)), int(math.floor(ny + 0.5)))
+                if tile != b["tile"] and not is_floor(self.grid, tile):  # 벽: 직전 칸에서 터진다
+                    self.bomb_shots.remove(b)
+                    self.explode(b["tile"])
+                    break
+                b["x"], b["y"], b["tile"] = nx, ny, tile
+                hit = any(math.hypot(c.draw_pos()[0] - nx, c.draw_pos()[1] - ny) <= ARROW_HIT_RADIUS for c in self.chasers)
+                if hit or b["left"] <= 1e-9:
+                    self.bomb_shots.remove(b)
+                    self.explode(tile)
+                    break
+        for bl in list(self.blasts):
+            bl["age"] += dt
+            if bl["age"] >= BOMB_BLAST_TIME:
+                self.blasts.remove(bl)
 
     def advance_arrows(self, dt):
         """화살을 날린다: 벽을 만나면 사라지고, 길에 있는 첫 추격자를 맞히면 그 추격자가 쓰러진다."""
@@ -572,6 +656,7 @@ class Game:
         self.shield_left = max(0.0, self.shield_left - dt)
         self.respawn_items(dt)
         self.advance_arrows(dt)
+        self.advance_bombs(dt)
         for i in range(len(self.respawns) - 1, -1, -1):  # 처치된 추격자 재등장
             self.respawns[i] -= dt
             if self.respawns[i] <= 0:
@@ -646,6 +731,7 @@ class View:
         self._deco = None
         self._deco_time = pygame.time.get_ticks() / 1000
         self._sparks = []
+        self._blast_seen = set()
         self._fx_time = pygame.time.get_ticks() / 1000
 
     def text(self, font, msg, color, center):
@@ -754,6 +840,7 @@ class View:
             fx, fy = g.facing
             pygame.draw.circle(s, ITEM_C["arrow"], (pc[0] + fx * ts * 0.55, pc[1] + fy * ts * 0.55), max(2, ts // 8))
         self.draw_arrow_fx(g, center, ts)
+        self.draw_bomb_fx(g, center, ts)
 
         area = pygame.Rect(ox, oy, ts * cols, ts * rows)
         if g.flashlight_on():
@@ -768,7 +855,7 @@ class View:
             msg = f"추격자 출발까지 {g.grace:.1f}초" if g.grace > 0 else "도망쳐!"
             if g.player.pos == g.exit and not g.exit_open():
                 msg = f"열쇠가 {g.key_total - g.keys_got}개 더 필요해요!"
-            self.text(self.font, msg, CHASER_C if g.grace <= 0 else TEXT_C, (WIN_W // 2, HUD_H // 2))
+            self.text(self.font, msg, CHASER_C if g.grace <= 0 else TEXT_C, (460, HUD_H // 2))
             self.draw_effects(g)
 
         if g.state == "menu":
@@ -874,7 +961,7 @@ class View:
         for i, (r, label) in enumerate(zip(menu_rects(), MENU_LABELS)):
             self.draw_button(r, label, i == g.menu_index)
         self.text(self.body, record_line(g.records), (170, 190, 230), (WIN_W // 2, 582))
-        self.text(self.body, "게임 조작:  이동 = 방향키 / W A S D   |   화살 = N   |   Esc = 메뉴", (255, 220, 120), (WIN_W // 2, 616))
+        self.text(self.body, "게임 조작:  이동 = 방향키 / W A S D   |   화살 = N   |   폭탄 = B   |   Esc = 메뉴", (255, 220, 120), (WIN_W // 2, 616))
         self.text(self.body, "위/아래 방향키로 선택,  Enter 로 확인   (마우스 클릭도 가능)", (130, 138, 160), (WIN_W // 2, 650))
 
     def wrap_text(self, text, font, maxw):
@@ -903,6 +990,8 @@ class View:
             self.draw_ball(c, 14, {"red": CHASER_C, "orange": PATROL_C, "purple": GUARD_C}[kind], (0, 1))
         elif kind == "exit":
             pygame.draw.rect(s, EXIT_C, (c[0] - 13, c[1] - 13, 26, 26), border_radius=4)
+        elif kind == "bomb":
+            self.draw_bomb(c, 11)
         elif kind in ("arrow", "shield", "key"):
             self.draw_item(kind, c, 36)
         else:
@@ -966,6 +1055,49 @@ class View:
         dark.fill((6, 8, 24, NIGHT_DARK))
         dark.blit(mask, (pc[0] - area.x - key, pc[1] - area.y - key), special_flags=pygame.BLEND_RGBA_SUB)
         self.screen.blit(dark, area.topleft)
+
+    def draw_bomb(self, c, r, shadow=False):
+        """폭탄: 어두운 쇠구슬 + 하이라이트 + 타들어 가는 심지(불꽃이 깜빡인다)."""
+        s = self.screen
+        if shadow:
+            self.draw_shadow((c[0], c[1] + r * 1.5), r * 2.0, r * 0.8, 120)
+        pygame.draw.circle(s, (20, 22, 30), c, r)
+        pygame.draw.circle(s, (58, 62, 80), (c[0] - r * 0.12, c[1] - r * 0.12), r * 0.82)
+        pygame.draw.circle(s, (110, 118, 150), (c[0] - r * 0.4, c[1] - r * 0.42), max(1.5, r * 0.24))
+        top = (c[0] + r * 0.15, c[1] - r * 0.95)
+        pygame.draw.rect(s, (90, 92, 110), (top[0] - r * 0.28, top[1] - r * 0.12, r * 0.56, r * 0.34), border_radius=2)
+        tip = (c[0] + r * 0.7, c[1] - r * 1.55)
+        pygame.draw.line(s, (200, 170, 110), (top[0], top[1] - r * 0.1), tip, max(2, int(r * 0.2)))
+        fl = 0.5 + 0.5 * math.sin(pygame.time.get_ticks() / 55)
+        pygame.draw.circle(s, (255, 150 + int(90 * fl), 40), tip, max(2, r * (0.3 + 0.12 * fl)))
+        pygame.draw.circle(s, (255, 245, 190), tip, max(1, r * 0.13))
+
+    def draw_bomb_fx(self, g, center, ts):
+        """날아가는 폭탄과 폭발(터진 칸에서 걸어서 갈 수 있는 곳으로만 번지는 불길)."""
+        for b in g.bomb_shots:
+            self.draw_bomb(center((b["x"], b["y"])), ts * 0.26, shadow=True)
+            if self._sparks is not None and random.random() < 0.7:  # 심지에서 튀는 불꽃
+                self.add_sparks((b["x"] - b["d"][0] * 0.2, b["y"] - b["d"][1] * 0.2 - 0.25), 1, 1.2, (255, 180, 60), None)
+        for bl in g.blasts:
+            k = id(bl)
+            if k not in self._blast_seen:  # 터진 순간: 불꽃을 사방으로 튀긴다
+                self._blast_seen.add(k)
+                self.add_sparks(bl["pos"], 30, 7.0, (255, 170, 60), None)
+                self.add_sparks(bl["pos"], 14, 4.0, (255, 240, 170), None)
+            f = bl["age"] / BOMB_BLAST_TIME
+            area = g.blast_tiles(bl["pos"])
+            cx0, cy0 = bl["pos"]
+            for tile in area:  # 터진 칸에서 번져 나간 길 칸마다 불덩이
+                d = abs(tile[0] - cx0) + abs(tile[1] - cy0)
+                power = (1 - f) ** 1.2 * (1.0 if d == 0 else 0.85 if d == 1 else 0.65)
+                rad = int(ts * (0.75 + 0.45 * f) / 4) * 4
+                a1 = min(255, int(255 * power) // 15 * 15 + 15)
+                self.draw_glow(center(tile), rad, (255, 90, 20), a1, 0.8)
+                self.draw_glow(center(tile), rad * 2 // 3 // 4 * 4, (255, 190, 70), a1, 0.8)
+            if f < 0.6:
+                self.draw_glow(center(bl["pos"]), int(ts * 0.6 * (1 - f)) // 4 * 4 + 4, (255, 250, 210), 255, 0.6)
+        if len(self._blast_seen) > 200:
+            self._blast_seen = {id(bl) for bl in g.blasts}
 
     def draw_arrow(self, c, d, length, shadow=True):
         """입체 화살: 바닥 그림자 + 몸통 + 반짝이는 화살촉 + 붉은 깃. d는 날아가는 방향."""
@@ -1035,7 +1167,7 @@ class View:
             sp["vy"] *= 0.9
             f = sp["life"] / sp["max"]
             col = tuple(int(v * (0.4 + 0.6 * f)) for v in sp["col"])
-            pygame.draw.circle(self.screen, col, center((sp["x"], sp["y"])), max(1.0, ts * 0.16 * f))
+            pygame.draw.circle(self.screen, col, center((sp["x"], sp["y"])), max(1.5, ts * 0.2 * f))
             alive.append(sp)
         self._sparks = alive
 
@@ -1062,15 +1194,15 @@ class View:
             self._shadow_cache[key] = sh
         self.screen.blit(sh, (c[0] - sh.get_width() / 2, c[1] - sh.get_height() / 2))
 
-    def draw_glow(self, c, radius, color, alpha):
-        """가운데가 밝고 바깥으로 옅어지는 빛번짐."""
-        key = (int(radius), color, alpha)
+    def draw_glow(self, c, radius, color, alpha, soft=2.0):
+        """가운데가 밝고 바깥으로 옅어지는 빛번짐(soft가 작을수록 가장자리까지 진하다)."""
+        key = (int(radius), color, alpha, soft)
         gl = self._glow_cache.get(key)
         if gl is None:
             rr = key[0]
             gl = pygame.Surface((rr * 2, rr * 2), pygame.SRCALPHA)
             for i in range(rr, 0, -2):
-                pygame.draw.circle(gl, (*color, int(alpha * (1 - i / rr) ** 2) + 1), (rr, rr), i)
+                pygame.draw.circle(gl, (*color, int(alpha * (1 - i / rr) ** soft) + 1), (rr, rr), i)
             self._glow_cache[key] = gl
         self.screen.blit(gl, (c[0] - gl.get_width() / 2, c[1] - gl.get_height() / 2))
 
@@ -1107,6 +1239,9 @@ class View:
             pygame.draw.line(s, col, (c[0] + r * 0.55, c[1]), (c[0] + r * 0.55, c[1] + r * 0.4), max(2, int(ts // 9)))
             pygame.draw.line(s, col, (c[0] + r * 0.85, c[1]), (c[0] + r * 0.85, c[1] + r * 0.4), max(2, int(ts // 9)))
             return
+        if kind == "bomb":
+            self.draw_bomb(c, ts * 0.3)
+            return
         if kind == "shield":  # 방패 = 하늘색 고리 안에 점
             pygame.draw.circle(s, col, c, r, max(2, int(ts // 7)))
             pygame.draw.circle(s, col, c, r * 0.3)
@@ -1114,15 +1249,23 @@ class View:
         self.draw_arrow(c, (0.7071, -0.7071), r * 2.5, shadow=False)
 
     def draw_effects(self, g):
-        """위쪽 정보줄에 가진 화살 수를 표시한다."""
-        if g.ammo > 0:
-            self.text(self.font, f"화살(N) {g.ammo}발", ITEM_C["arrow"], (700, HUD_H // 2))
-        if g.shield:
-            self.text(self.font, "방패", ITEM_C["shield"], (790, HUD_H // 2))
+        """위쪽 정보줄: 열쇠 개수, 가진 무기(화살 N / 폭탄 B)와 방패. 무기는 오른쪽(시간 왼쪽)에 모아 오른쪽 맞춤으로 늘어놓는다."""
         if g.key_total:
             done = g.exit_open()
             self.text(self.font, f"열쇠 {g.keys_got}/{g.key_total}" + ("  출구 열림!" if done else ""),
                       EXIT_C if done else ITEM_C["key"], (260 if not done else 290, HUD_H // 2))
+        labels = []
+        if g.ammo > 0:
+            labels.append((f"화살 {g.ammo} [N]", ITEM_C["arrow"]))
+        if g.bombs > 0:
+            labels.append((f"폭탄 {g.bombs} [B]", ITEM_C["bomb"]))
+        if g.shield:
+            labels.append(("방패", ITEM_C["shield"]))
+        x = WIN_W - 130
+        for msg, col in reversed(labels):
+            w = self.font.size(msg)[0]
+            self.text(self.font, msg, col, (x - w / 2, HUD_H // 2))
+            x -= w + 22
 
     def overlay(self):
         dim = pygame.Surface((WIN_W, WIN_H), pygame.SRCALPHA)
@@ -1235,6 +1378,8 @@ def main():
                     game.face(KEY_DIRS[e.key])
                 elif e.key == pygame.K_n and game.state == "play":
                     game.fire()
+                elif e.key == pygame.K_b and game.state == "play":
+                    game.fire_bomb()
                 elif e.key in (pygame.K_RETURN, pygame.K_SPACE, pygame.K_r):
                     if game.state == "clear" and e.key != pygame.K_r:
                         game.next_stage()
