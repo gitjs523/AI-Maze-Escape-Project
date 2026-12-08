@@ -101,7 +101,7 @@ MANUAL_PAGES = [
     ]),
     ("추격자 유형", [
         ("red", "사냥꾼 (빨강)", "항상 플레이어의 위치를 알고, 벽을 돌아 최단 경로로 쫓아옵니다."),
-        ("orange", "순찰형 (주황)", "쫓아오지 않고, 정해진 길만 끝까지 갔다가 되돌아오기를 계속합니다. 가까이 가도 모르는 척하지만 닿으면 잡히니, 길목에서 기다렸다가 지나간 틈에 몰래 건너세요. 점점 많아집니다."),
+        ("orange", "순찰형 (주황)", "쫓아오지 않고, 정해진 길만 끝까지 갔다가 되돌아오기를 계속합니다. 주간에는 다니는 길이 주황 점선으로 보이고(야간엔 안 보임, 양 끝은 큰 점), 가까이 가도 모르는 척하지만 닿으면 잡히니, 길목에서 기다렸다가 지나간 틈에 몰래 건너세요. 점점 많아집니다."),
         ("purple", "길목 차단형 (보라)", "한 길목을 막고 서서 움직이지 않다가, %d칸 안으로 들어오면 쫓아옵니다(쫓는 동안은 빨강). %d칸 넘게 벌어지면 포기하고 자기 자리로 돌아갑니다." % (GUARD_DETECT, GUARD_LOSE)),
         ("none", "등장 수 (표준 모드)", "쫓아오는 적(빨강·보라)은 1~5단계 1명, 6단계부터 2명. 주황은 1~2단계 1명, 3~4단계 2명, 5~6단계 3명, 7~8단계 4명, 9단계부터 5명. 닿으면 게임 오버이고, 쫓아온 길을 선으로 보여 줍니다."),
     ]),
@@ -1002,6 +1002,9 @@ class View:
             pygame.draw.rect(s, ITEM_C["key"], eb, max(2, ts // 10), border_radius=5)
             pygame.draw.circle(s, ITEM_C["key"], eb.center, max(2, ts * 0.1))
 
+        if g.state == "play" and not is_night(g.stage):  # 주간에는 순찰 길을 옅은 점선으로 미리 보여 준다(야간엔 숨김)
+            s.blit(self.patrol_hint(g, ts), (ox, oy))
+
         for it in g.items:
             self.draw_item(it.kind, center(it.pos), ts)
 
@@ -1249,6 +1252,21 @@ class View:
             v = pygame.transform.smoothscale(small, size)
             self._vig_cache[size] = v
         return v
+
+    def patrol_hint(self, g, ts):
+        """순찰 길을 따라 옅은 주황 점을 찍은 반투명 Surface(판마다 한 번 그려 재사용). 양 끝은 큰 점."""
+        key = (id(g.grid), ts, tuple(tuple(p) for p in g.patrol_paths))
+        if getattr(self, "_hint_key", None) != key:
+            cols, rows = len(g.grid[0]), len(g.grid)
+            surf = pygame.Surface((cols * ts, rows * ts), pygame.SRCALPHA)
+            for path in g.patrol_paths:
+                for i, (x, y) in enumerate(path):
+                    pt = ((x + 0.5) * ts, (y + 0.5) * ts)
+                    end = i in (0, len(path) - 1)
+                    if True:
+                        pygame.draw.circle(surf, (*PATROL_C, 210 if end else 160), pt, max(2, ts * (0.27 if end else 0.13)))
+            self._hint_key, self._hint_surf = key, surf
+        return self._hint_surf
 
     def draw_night(self, area, pc, radius):
         """밤: 미로 전체를 어둡게 덮고, 플레이어 둘레만 부드럽게 밝힌다(손전등 빛번짐)."""
