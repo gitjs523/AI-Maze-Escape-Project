@@ -17,15 +17,15 @@ key = lambda k: pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=k))
 click = lambda pos: pygame.event.post(pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=pos))
 rects = game_main.menu_rects()
 
-key(pygame.K_DOWN)                       # 메뉴에서 '설명서'(셋째 버튼)를 키보드로 선택해 열기
-key(pygame.K_DOWN)
+key(pygame.K_DOWN)                       # 메뉴에서 '설명서'(둘째 버튼)를 키보드로 선택해 열기
 key(pygame.K_RETURN)
 key(pygame.K_RIGHT)                      # 설명서 쪽 넘기기
 key(pygame.K_RIGHT)
 key(pygame.K_LEFT)
 click(game_main.MANUAL_BTNS["next"].center)
 click(game_main.MANUAL_BTNS["back"].center)   # 마우스로 메뉴로 돌아가기
-click(rects[0].center)                   # 마우스로 '빠른 체험' 시작
+click(rects[0].center)                   # 마우스로 '게임 시작하기' → 모드 선택 화면
+click(game_main.mode_rects()[0].center)  # 마우스로 '빠른 체험' 시작
 key(pygame.K_n)                          # 화살이 없을 때 발사: 아무 일도 없어야 함
 key(pygame.K_b)                          # 폭탄이 없을 때 던지기: 아무 일도 없어야 함
 key(pygame.K_m)                          # 소리 끄기

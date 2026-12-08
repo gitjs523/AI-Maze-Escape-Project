@@ -73,8 +73,8 @@ def is_night(stage):
 
 
 def flash_radius(stage):
-    """밤 단계에서 손전등이 비추는 반경(칸): 2단계 8칸에서 시작해 단계가 오를수록 좁아져 10단계 6칸."""
-    return max(6.0, 8.5 - 0.25 * stage)
+    """밤 단계에서 손전등이 비추는 반경(칸): 모든 단계 8칸(후반 야간도 초반만큼 넓게)."""
+    return 8.0
 
 
 GUARD_DETECT = 6    # 길목 차단형이 자리를 박차고 쫓아오는 거리(걸어서 칸 수)
@@ -88,7 +88,13 @@ HUMAN_DELAY = 1.5
 HUMAN_STEP = 0.15
 
 
-MENU_LABELS = ["빠른 체험 (6단계)", "표준 모드 (10단계)", "설명서", "종료"]
+MENU_LABELS = ["게임 시작하기", "설명서", "종료"]
+# 모드 선택 화면: (이름, 한 줄 설명). 마지막 줄은 '뒤로'
+MODE_CHOICES = [
+    ("빠른 체험 (6단계)", "짧고 굵게! 후반 기믹을 일찍 만나는 압축판"),
+    ("표준 모드 (10단계)", "처음부터 차근차근 10단계까지 도전"),
+    ("뒤로", ""),
+]
 
 # 설명서: 페이지마다 (제목, [(아이콘, 소제목, 설명), ...]). 게임 규칙이 바뀌면 여기도 같이 고칠 것.
 MANUAL_PAGES = [
@@ -125,7 +131,7 @@ MANUAL_PAGES = [
     ]),
     ("손전등 시야", [
         ("player", "주간과 야간", "홀수 단계는 주간(밝음), 짝수 단계는 야간(밤)입니다. 야간에는 미로가 어두워지고 플레이어 둘레의 밝은 원(손전등) 안만 환하게 보이며, 그 밖에 있는 추격자는 보이지 않습니다."),
-        ("none", "손전등 반경", "2단계 %d칸에서 시작해 단계가 오를수록 좁아져 10단계에서는 %d칸입니다." % (flash_radius(2), flash_radius(10))),
+        ("none", "손전등 반경", "어느 단계의 야간이든 플레이어 둘레 %d칸까지 보입니다." % flash_radius(2)),
         ("none", "대처법", "보이지 않는 곳에서도 추격자는 똑같이 움직입니다. 소리 없이 다가오니, 갈림길에서 뒤를 조심하고 화살은 아껴 두세요."),
         ("none", "게임 오버", "잡히면 모든 추격자와 추격 경로가 다시 보입니다."),
     ]),
@@ -167,9 +173,23 @@ def pause_hit(pos):
 
 def menu_rects():
     """메뉴 버튼 영역(마우스 클릭 판정과 그리기에 같이 쓴다)."""
-    w, h, gap = 380, 52, 14
+    w, h, gap = 380, 58, 20
     x = (WIN_W - w) // 2
-    return [pygame.Rect(x, 292 + i * (h + gap), w, h) for i in range(len(MENU_LABELS))]
+    return [pygame.Rect(x, 330 + i * (h + gap), w, h) for i in range(len(MENU_LABELS))]
+
+
+def mode_rects():
+    """모드 선택 화면: 큰 카드 두 장(빠른 체험, 표준 모드)과 작은 '뒤로' 버튼."""
+    w = 460
+    x = (WIN_W - w) // 2
+    return [pygame.Rect(x, 290, w, 92), pygame.Rect(x, 402, w, 92), pygame.Rect((WIN_W - 240) // 2, 520, 240, 52)]
+
+
+def mode_hit(pos):
+    for i, r in enumerate(mode_rects()):
+        if r.collidepoint(pos):
+            return i
+    return None
 
 
 def menu_hit(pos):
@@ -296,6 +316,7 @@ class Game:
         self.facing = (1, 0)   # 바라보는 방향 (화살이 나가는 방향)
         self.state = "menu"  # menu / manual / play / clear / win / over
         self.menu_index = 0      # 메뉴에서 선택된 버튼
+        self.mode_index = 0      # 모드 선택 화면에서 선택된 줄
         self.manual_page = 0     # 설명서 쪽 번호
         self.quit_requested = False  # 메뉴에서 '종료'를 골랐는지
         self.paused = False      # 게임 중 일시정지(P)
@@ -464,15 +485,25 @@ class Game:
         self.menu_index = (self.menu_index + d) % len(MENU_LABELS)
 
     def menu_activate(self):
-        """선택된 메뉴 버튼 실행: 0 빠른 체험 / 1 표준 모드 / 2 설명서 / 3 종료."""
-        if self.menu_index in (0, 1):
-            self.mode = "quick" if self.menu_index == 0 else "standard"
-            self.restart()
-        elif self.menu_index == 2:
+        """선택된 메뉴 버튼 실행: 0 게임 시작하기(모드 선택 화면으로) / 1 설명서 / 2 종료."""
+        if self.menu_index == 0:
+            self.state = "modes"
+        elif self.menu_index == 1:
             self.manual_page = 0
             self.state = "manual"
         else:
             self.quit_requested = True
+
+    def mode_move(self, d):
+        self.mode_index = (self.mode_index + d) % len(MODE_CHOICES)
+
+    def mode_activate(self):
+        """모드 선택 화면에서 고른 줄 실행: 0 빠른 체험 / 1 표준 모드 / 2 뒤로."""
+        if self.mode_index in (0, 1):
+            self.mode = "quick" if self.mode_index == 0 else "standard"
+            self.restart()
+        else:
+            self.to_menu()
 
     def manual_move(self, d):
         self.manual_page = max(0, min(len(MANUAL_PAGES) - 1, self.manual_page + d))
@@ -1048,6 +1079,8 @@ class View:
 
         if g.state == "menu":
             self.draw_menu(g)
+        elif g.state == "modes":
+            self.draw_modes(g)
         elif g.state == "manual":
             self.draw_manual(g)
         elif g.state == "clear":
@@ -1164,15 +1197,30 @@ class View:
                 self.draw_button(r, label, sel)
         self.text(self.body, "위/아래: 선택   좌/우: 소리 크기   P 또는 Esc: 계속하기   M: 소리 끄기", (150, 160, 190), (WIN_W // 2, 578))
 
+    def draw_modes(self, g):
+        self.menu_background()
+        self.title_text("모드 선택", (WIN_W // 2, 150))
+        self.text(self.mid, "어떻게 즐길까요?", (190, 206, 245), (WIN_W // 2, 232))
+        for i, (r, (name, desc)) in enumerate(zip(mode_rects(), MODE_CHOICES)):
+            sel = i == g.mode_index
+            if i == 2:
+                self.draw_button(r, name, sel)
+                continue
+            self.draw_button(r, "", sel)
+            top = r.move(0, 3 if sel else 0)
+            self.text(self.mid, name, TEXT_C if sel else (176, 184, 210), (top.centerx, top.y + 31))
+            self.text(self.body, desc, (255, 220, 120) if sel else (140, 150, 180), (top.centerx, top.y + 64))
+        rec = g.records["quick"] if g.mode_index == 0 else g.records
+        if g.mode_index < 2:
+            self.text(self.body, ("[빠른 체험] " if g.mode_index == 0 else "[표준 모드] ") + record_line(rec), (170, 190, 230), (WIN_W // 2, 606))
+        self.text(self.body, "위/아래 방향키로 선택,  Enter 로 시작  |  Esc = 뒤로", (130, 138, 160), (WIN_W // 2, 650))
+
     def draw_menu(self, g):
         self.menu_background()
         self.title_text("AI 추격 미로 탈출", (WIN_W // 2, 140))
         self.text(self.mid, "길을 찾아 쫓아오는 AI를 피해 출구까지 탈출하세요", (190, 206, 245), (WIN_W // 2, 232))
         for i, (r, label) in enumerate(zip(menu_rects(), MENU_LABELS)):
             self.draw_button(r, label, i == g.menu_index)
-        quick = g.menu_index == 0
-        shown = g.records["quick"] if quick else g.records
-        self.text(self.body, ("[빠른 체험] " if quick else "[표준 모드] ") + record_line(shown), (170, 190, 230), (WIN_W // 2, 582))
         self.text(self.body, "게임 조작:  이동 = 방향키 / W A S D   |   화살 = N   |   폭탄 = B   |   Esc = 메뉴", (255, 220, 120), (WIN_W // 2, 616))
         self.text(self.body, "위/아래 방향키로 선택,  Enter 로 확인 (마우스도 가능)   |   M = 소리 켜기/끄기", (130, 138, 160), (WIN_W // 2, 650))
 
@@ -1546,7 +1594,7 @@ def record_line(rec):
 
 def music_for(g):
     """지금 상태에 맞는 배경 음악 이름: 메뉴·설명서·전체 클리어는 메뉴곡, 게임 중은 주간/야간곡, 게임 오버는 조용히."""
-    if g.state in ("menu", "manual", "win"):   # (일시정지 중에는 상태가 play 그대로라 게임곡이 이어진다)
+    if g.state in ("menu", "modes", "manual", "win"):   # (일시정지 중에는 상태가 play 그대로라 게임곡이 이어진다)
         return "menu"
     if g.state == "over":
         return None
@@ -1600,6 +1648,12 @@ def main():
                     elif row == 3:
                         audio.play("select")
                         game.to_menu()
+            elif e.type == pygame.MOUSEMOTION and game.state == "modes":
+                hit = mode_hit(e.pos)
+                if hit is not None:
+                    if game.mode_index != hit:
+                        audio.play("tick")
+                    game.mode_index = hit
             elif e.type == pygame.MOUSEMOTION and game.state == "menu":
                 hit = menu_hit(e.pos)
                 if hit is not None:
@@ -1613,6 +1667,12 @@ def main():
                         game.menu_index = hit
                         audio.play("select")
                         game.menu_activate()
+                elif game.state == "modes":
+                    hit = mode_hit(e.pos)
+                    if hit is not None:
+                        game.mode_index = hit
+                        audio.play("select")
+                        game.mode_activate()
                 elif game.state == "manual":
                     btn = manual_hit(e.pos, game.manual_page)
                     if btn == "prev":
@@ -1657,6 +1717,18 @@ def main():
                         game.menu_activate()
                     elif e.key == pygame.K_ESCAPE:
                         running = False
+                elif game.state == "modes":
+                    if e.key in (pygame.K_UP, pygame.K_w):
+                        game.mode_move(-1)
+                        audio.play("tick")
+                    elif e.key in (pygame.K_DOWN, pygame.K_s):
+                        game.mode_move(1)
+                        audio.play("tick")
+                    elif e.key in (pygame.K_RETURN, pygame.K_SPACE):
+                        audio.play("select")
+                        game.mode_activate()
+                    elif e.key in (pygame.K_ESCAPE, pygame.K_BACKSPACE):
+                        game.to_menu()
                 elif game.state == "manual":
                     if e.key in (pygame.K_RIGHT, pygame.K_d):
                         game.manual_move(1)

@@ -713,8 +713,7 @@ def test_respawned_guard_guards_its_new_spot():
 
 def test_odd_stages_are_day_and_even_stages_are_night():
     assert [is_night(n) for n in range(1, 11)] == [False, True] * 5
-    assert flash_radius(2) == 8.0 and flash_radius(10) == 6.0
-    assert all(flash_radius(n) >= flash_radius(n + 2) for n in range(2, 10, 2))   # 단계가 오를수록 좁아짐
+    assert all(flash_radius(n) == 8.0 for n in range(1, 11))   # 후반 야간도 초반만큼 넓다
 
 
 def test_flashlight_hides_only_far_chasers_at_night():
@@ -813,12 +812,12 @@ def test_game_starts_in_menu_and_menu_actions():
     assert g.state == "menu" and g.menu_index == 0
     g.menu_move(1)
     assert g.menu_index == 1
-    for _ in range(3):
-        g.menu_move(1)
-    assert g.menu_index == 0                      # 네 버튼을 돌아 처음으로
+    g.menu_move(1)
+    g.menu_move(1)
+    assert g.menu_index == 0                      # 세 버튼을 돌아 처음으로
     g.menu_move(-1)
-    assert g.menu_index == 3
-    g.menu_index = 2
+    assert g.menu_index == 2
+    g.menu_index = 1
     g.menu_activate()
     assert g.state == "manual" and g.manual_page == 0
     g.manual_move(-1)
@@ -829,15 +828,24 @@ def test_game_starts_in_menu_and_menu_actions():
     g.to_menu()
     assert g.state == "menu"
     g.stage = 5
-    g.menu_index = 1
-    g.menu_activate()
-    assert g.state == "play" and g.stage == 1 and g.mode == "standard"   # 표준 모드는 항상 1단계부터
-    g.to_menu()
     g.menu_index = 0
     g.menu_activate()
+    assert g.state == "modes" and g.mode_index == 0          # '게임 시작하기' → 모드 선택 화면
+    g.mode_move(1)
+    assert g.mode_index == 1
+    g.mode_activate()
+    assert g.state == "play" and g.stage == 1 and g.mode == "standard"   # 표준 모드는 항상 1단계부터
+    g.to_menu()
+    g.menu_activate()
+    g.mode_index = 0
+    g.mode_activate()
     assert g.state == "play" and g.stage == 1 and g.mode == "quick"
     g.to_menu()
-    g.menu_index = 3
+    g.menu_activate()
+    g.mode_index = 2
+    g.mode_activate()
+    assert g.state == "menu"                      # '뒤로'
+    g.menu_index = 2
     g.menu_activate()
     assert g.quit_requested
 
@@ -886,6 +894,10 @@ def test_menu_and_manual_screens_draw_and_fit():
     g = Game(random.Random(2))
     for idx in range(3):
         g.menu_index = idx
+        v.draw(g)
+    g.state = "modes"
+    for idx in range(3):
+        g.mode_index = idx
         v.draw(g)
     g.state = "manual"
     for page, (title, entries) in enumerate(MANUAL_PAGES):
