@@ -6,8 +6,25 @@ import os
 ENV_PATH = "AI_MAZE_RECORDS"   # 테스트 등에서 저장 위치를 바꾸는 환경변수
 
 
-def default_records():
+def _blank():
     return {"best_stage": 0, "best_time": None, "attempts": 0, "clears": 0}
+
+
+def default_records():
+    """표준 모드 기록은 최상위, 빠른 체험 모드 기록은 'quick' 안에 따로 둔다(옛 기록 파일은 그대로 표준 기록)."""
+    rec = _blank()
+    rec["quick"] = _blank()
+    return rec
+
+
+def _parse(data, rec):
+    for key in ("best_stage", "attempts", "clears"):
+        v = data.get(key)
+        if isinstance(v, int) and not isinstance(v, bool) and v >= 0:
+            rec[key] = v
+    t = data.get("best_time")
+    if isinstance(t, (int, float)) and not isinstance(t, bool) and t > 0:
+        rec["best_time"] = float(t)
 
 
 def records_path():
@@ -26,13 +43,9 @@ def load(path):
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
         if isinstance(data, dict):
-            for key in ("best_stage", "attempts", "clears"):
-                v = data.get(key)
-                if isinstance(v, int) and not isinstance(v, bool) and v >= 0:
-                    rec[key] = v
-            t = data.get("best_time")
-            if isinstance(t, (int, float)) and not isinstance(t, bool) and t > 0:
-                rec["best_time"] = float(t)
+            _parse(data, rec)
+            if isinstance(data.get("quick"), dict):
+                _parse(data["quick"], rec["quick"])
     except (OSError, ValueError):
         pass
     return rec

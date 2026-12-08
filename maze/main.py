@@ -35,7 +35,12 @@ ITEM_C = {"arrow": (255, 220, 70), "shield": (90, 200, 255), "key": (200, 255, 9
 
 PLAYER_STEP = 0.13  # 플레이어가 한 칸 가는 시간(초). 시험 중: 이전 값 0.11(9.1칸/초) → 0.13(7.7칸/초)
 GRACE = 2.0         # 단계 시작 후 추격자가 출발하기까지 (초)
-FINAL_STAGE = 10    # 마지막 단계. 이 단계를 깨면 전체 클리어
+FINAL_STAGE = 10    # 표준 모드의 마지막 단계. 이 단계를 깨면 전체 클리어
+# 빠른 체험 모드: 6단계로 표준 모드의 후반 기믹(폭탄·열쇠 2개·순찰 다수)을 일찍 보여 준다.
+# 체험 n단계의 미로·적·아이템 난이도는 표준 모드의 QUICK_LEVELS[n-1]단계와 같다. (밤/낮은 보이는 단계 번호 기준)
+MODES = ("standard", "quick")
+MODE_NAMES = {"standard": "표준 모드", "quick": "빠른 체험"}
+QUICK_LEVELS = (2, 3, 5, 6, 8, 9)
 RESPAWN_TIME = 10.0  # 처치된 추격자가 먼 곳에서 다시 나타나기까지(초)
 ARROW_SPEED = 18.0   # 화살이 날아가는 속도(칸/초)
 ARROW_PER_ITEM = 1   # 화살 아이템 하나를 먹으면 얻는 화살 수
@@ -83,7 +88,7 @@ HUMAN_DELAY = 1.5
 HUMAN_STEP = 0.15
 
 
-MENU_LABELS = ["게임 시작하기", "설명서", "종료"]
+MENU_LABELS = ["빠른 체험 (6단계)", "표준 모드 (10단계)", "설명서", "종료"]
 
 # 설명서: 페이지마다 (제목, [(아이콘, 소제목, 설명), ...]). 게임 규칙이 바뀌면 여기도 같이 고칠 것.
 MANUAL_PAGES = [
@@ -156,9 +161,9 @@ def pause_hit(pos):
 
 def menu_rects():
     """메뉴 버튼 영역(마우스 클릭 판정과 그리기에 같이 쓴다)."""
-    w, h, gap = 340, 58, 22
+    w, h, gap = 380, 52, 14
     x = (WIN_W - w) // 2
-    return [pygame.Rect(x, 330 + i * (h + gap), w, h) for i in range(len(MENU_LABELS))]
+    return [pygame.Rect(x, 292 + i * (h + gap), w, h) for i in range(len(MENU_LABELS))]
 
 
 def menu_hit(pos):
@@ -275,6 +280,7 @@ class Game:
         self.records_path = records_path   # 기록 파일 위치(없으면 기록을 저장하지 않음: 테스트용)
         self.records = records.load(records_path) if records_path else records.default_records()
         self.new_record = False            # 방금 끝낸 도전이 최단 시간 신기록인지
+        self.mode = "standard"  # standard(표준 10단계) / quick(빠른 체험 6단계)
         self.stage = 1
         self.total_time = 0.0  # 지금까지 깬 단계들에 걸린 시간 합계
         self.kills = 0         # 이번 도전에서 처치한 추격자 수
@@ -290,12 +296,28 @@ class Game:
         self.pause_index = 0     # 일시정지 화면에서 선택한 줄
         self.start_stage()
 
+    @property
+    def rec(self):
+        """지금 모드의 기록(표준은 최상위, 빠른 체험은 records['quick'])."""
+        return self.records["quick"] if self.mode == "quick" else self.records
+
+    @property
+    def final_stage(self):
+        """이 모드의 마지막 단계 번호."""
+        return len(QUICK_LEVELS) if self.mode == "quick" else FINAL_STAGE
+
+    @property
+    def level(self):
+        """난이도를 정하는 표준 단계 번호. 표준 모드는 보이는 단계와 같고, 빠른 체험은 변환표를 거친다."""
+        return QUICK_LEVELS[self.stage - 1] if self.mode == "quick" else self.stage
+
     def start_stage(self):
         """미로와 추격자 위치를 만든다. 보통 사람이 최단 경로로 가도 잡히지 않되,
         단계가 오를수록 여유가 줄어들도록 추격자를 '여유 시간 범위'에 맞는 칸에 놓는다."""
-        cw, ch, n_chasers, self.chaser_step = stage_params(self.stage)
-        lo, hi = slack_window(self.stage)
-        n_patrol = patrol_count(self.stage)
+        level = self.level
+        cw, ch, n_chasers, self.chaser_step = stage_params(level)
+        lo, hi = slack_window(level)
+        n_patrol = patrol_count(level)
         start = (1, 1)
         picks, fallback = [], None
         protect = 0
@@ -304,7 +326,7 @@ class Game:
             self.grid = generate_maze(cw, ch, self.rng)
             self._reach = {}   # 이 미로에서 칸별 걸어서 거리 계산 결과 (pick_spread가 같은 계산을 반복하지 않게)
             self.exit = farthest_floor(self.grid, start)
-            key_tiles = self.pick_keys(start, self.exit, stage_keys(self.stage))
+            key_tiles = self.pick_keys(start, self.exit, stage_keys(level))
             # 순찰형(주황)의 길을 먼저 정한다: 쫓지는 않지만 길을 건널 때 기다려야 할 수 있어, 그 시간만큼 추격자 배치의 여유를 더 둔다
             patrols, p_delay = self.plan_patrols(start, self.exit, key_tiles, n_patrol)
             p_tiles = {q for path in patrols for q in path}
@@ -347,7 +369,7 @@ class Game:
         route_tiles = set(chain_route(self.grid, [start, *key_tiles, self.exit]))   # 아이템은 열쇠를 거치는 전체 경로에서 벗어난 곳에
         blocked = set(picks) | {start, self.exit} | set(key_tiles) | {q for path in patrols for q in path}
         self.items = [Item(k, p) for k, p in
-                      place_items(self.grid, route_tiles, blocked, item_kinds(self.stage), self.rng)]
+                      place_items(self.grid, route_tiles, blocked, item_kinds(level), self.rng)]
         self.items += [Item("key", p) for p in key_tiles]   # 열쇠: 모두 모아야 출구가 열린다
         self.key_total, self.keys_got = len(key_tiles), 0
         self.key_order = list(key_tiles)   # 열쇠를 모으는 기준 순서
@@ -436,10 +458,11 @@ class Game:
         self.menu_index = (self.menu_index + d) % len(MENU_LABELS)
 
     def menu_activate(self):
-        """선택된 메뉴 버튼 실행: 0 게임 시작 / 1 설명서 / 2 종료."""
-        if self.menu_index == 0:
+        """선택된 메뉴 버튼 실행: 0 빠른 체험 / 1 표준 모드 / 2 설명서 / 3 종료."""
+        if self.menu_index in (0, 1):
+            self.mode = "quick" if self.menu_index == 0 else "standard"
             self.restart()
-        elif self.menu_index == 1:
+        elif self.menu_index == 2:
             self.manual_page = 0
             self.state = "manual"
         else:
@@ -466,17 +489,18 @@ class Game:
 
     def note_stage(self):
         """지금 단계에 들어섰음을 기록한다 (최고 단계)."""
-        if self.stage > self.records["best_stage"]:
-            self.records["best_stage"] = self.stage
+        if self.stage > self.rec["best_stage"]:
+            self.rec["best_stage"] = self.stage
             self.save_records()
 
     def record_win(self):
         """전체 클리어를 기록한다: 클리어 횟수와 최단 시간."""
-        self.records["clears"] += 1
-        best = self.records["best_time"]
+        rec = self.rec
+        rec["clears"] += 1
+        best = rec["best_time"]
         self.new_record = best is None or self.total_time < best
         if self.new_record:
-            self.records["best_time"] = round(self.total_time, 1)
+            rec["best_time"] = round(self.total_time, 1)
         self.save_records()
 
     def next_stage(self):
@@ -495,7 +519,7 @@ class Game:
         self.start_stage()
         self.paused = False
         self.state = "play"
-        self.records["attempts"] += 1   # 새로 시작할 때마다 도전 1회
+        self.rec["attempts"] += 1  # 새로 시작할 때마다 도전 1회
         self.save_records()
         self.note_stage()
 
@@ -630,7 +654,7 @@ class Game:
             return list(self.chasers)
         px, py = self.player.draw_pos()
         return [c for c in self.chasers
-                if math.hypot(c.draw_pos()[0] - px, c.draw_pos()[1] - py) <= flash_radius(self.stage)]
+                if math.hypot(c.draw_pos()[0] - px, c.draw_pos()[1] - py) <= flash_radius(self.level)]
 
     def assign_role(self, c, role):
         if role == "guard":
@@ -826,7 +850,7 @@ class Game:
                     self.events.append("locked")
                 if self.player.pos == self.exit and self.exit_open():
                     self.total_time += self.elapsed
-                    self.state = "win" if self.stage >= FINAL_STAGE else "clear"
+                    self.state = "win" if self.stage >= self.final_stage else "clear"
                     self.events.append("win" if self.state == "win" else "clear")
                     if self.state == "win":
                         self.record_win()
@@ -999,12 +1023,12 @@ class View:
 
         area = pygame.Rect(ox, oy, ts * cols, ts * rows)
         if g.flashlight_on():
-            self.draw_night(area, center(g.player.draw_pos()), flash_radius(g.stage) * ts)
+            self.draw_night(area, center(g.player.draw_pos()), flash_radius(g.level) * ts)
         s.blit(self.vignette(area.size), area.topleft)
 
         # 상단 정보줄
         pygame.draw.rect(s, (12, 14, 20), (0, 0, WIN_W, HUD_H))
-        self.text(self.font, f"단계 {g.stage}/{FINAL_STAGE}", TEXT_C, (90, HUD_H // 2))
+        self.text(self.font, f"단계 {g.stage}/{g.final_stage}", TEXT_C, (90, HUD_H // 2))
         self.text(self.font, f"{g.elapsed:5.1f}초", TEXT_C, (WIN_W - 70, HUD_H // 2))
         if g.state == "play":
             msg = f"추격자 출발까지 {g.grace:.1f}초" if g.grace > 0 else "도망쳐!"
@@ -1024,9 +1048,9 @@ class View:
         elif g.state == "win":
             self.panel(pygame.Rect(WIN_W // 2 - 380, 215, 760, 330))
             self.heading("전체 탈출 성공!", EXIT_C, (WIN_W // 2, 280))
-            self.text(self.mid, f"{FINAL_STAGE}개 단계를 모두 통과했습니다", TEXT_C, (WIN_W // 2, 365))
+            self.text(self.mid, f"{g.final_stage}개 단계를 모두 통과했습니다", TEXT_C, (WIN_W // 2, 365))
             self.text(self.mid, f"총 걸린 시간  {g.total_time:.1f}초", PATH_C, (WIN_W // 2, 415))
-            self.text(self.font, ("신기록!  " if g.new_record else "") + record_line(g.records), EXIT_C if g.new_record else (170, 190, 230), (WIN_W // 2, 455))
+            self.text(self.font, ("신기록!  " if g.new_record else "") + record_line(g.rec), EXIT_C if g.new_record else (170, 190, 230), (WIN_W // 2, 455))
             self.text(self.font, "Enter 또는 스페이스: 처음부터 다시   |   Esc: 메뉴", TEXT_C, (WIN_W // 2, 500))
         elif g.state == "over":
             band = pygame.Surface((WIN_W, 230), pygame.SRCALPHA)  # 글자가 잘 읽히게 얇은 어두운 띠(추격 경로는 비쳐 보임)
@@ -1035,7 +1059,7 @@ class View:
             self.heading("잡혔다!", CHASER_C, (WIN_W // 2, 300))
             self.text(self.font, f"{g.stage}단계에서 종료  |  주황색 선: 쫓아온 길", TEXT_C, (WIN_W // 2, 370))
             self.text(self.font, "R 또는 Enter: 1단계부터 다시   |   Esc: 메뉴", PATH_C, (WIN_W // 2, 410))
-            self.text(self.font, record_line(g.records), (170, 190, 230), (WIN_W // 2, 450))
+            self.text(self.font, record_line(g.rec), (170, 190, 230), (WIN_W // 2, 450))
         if g.paused:
             self.draw_pause(g)
         self.draw_toast()
@@ -1137,7 +1161,9 @@ class View:
         self.text(self.mid, "길을 찾아 쫓아오는 AI를 피해 출구까지 탈출하세요", (190, 206, 245), (WIN_W // 2, 232))
         for i, (r, label) in enumerate(zip(menu_rects(), MENU_LABELS)):
             self.draw_button(r, label, i == g.menu_index)
-        self.text(self.body, record_line(g.records), (170, 190, 230), (WIN_W // 2, 582))
+        quick = g.menu_index == 0
+        shown = g.records["quick"] if quick else g.records
+        self.text(self.body, ("[빠른 체험] " if quick else "[표준 모드] ") + record_line(shown), (170, 190, 230), (WIN_W // 2, 582))
         self.text(self.body, "게임 조작:  이동 = 방향키 / W A S D   |   화살 = N   |   폭탄 = B   |   Esc = 메뉴", (255, 220, 120), (WIN_W // 2, 616))
         self.text(self.body, "위/아래 방향키로 선택,  Enter 로 확인 (마우스도 가능)   |   M = 소리 켜기/끄기", (130, 138, 160), (WIN_W // 2, 650))
 

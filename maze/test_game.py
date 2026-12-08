@@ -740,7 +740,8 @@ def test_records_load_save_and_survive_bad_files(tmp_path=None):
     d = tempfile.mkdtemp()
     p = os.path.join(d, "sub", "records.json")
     assert records.load(p) == records.default_records()            # 파일이 없으면 기본값
-    rec = {"best_stage": 7, "best_time": 155.8, "attempts": 12, "clears": 1}
+    rec = {"best_stage": 7, "best_time": 155.8, "attempts": 12, "clears": 1,
+           "quick": {"best_stage": 4, "best_time": 80.5, "attempts": 3, "clears": 1}}
     assert records.save(p, rec) and records.load(p) == rec          # 폴더도 만들어 저장하고 그대로 읽힘
     for junk in ("", "{깨진 json", "[1, 2]", '{"best_stage": "x", "attempts": -3, "best_time": 0}'):
         with open(p, "w", encoding="utf-8") as f:
@@ -812,12 +813,12 @@ def test_game_starts_in_menu_and_menu_actions():
     assert g.state == "menu" and g.menu_index == 0
     g.menu_move(1)
     assert g.menu_index == 1
-    g.menu_move(1)
-    g.menu_move(1)
-    assert g.menu_index == 0                      # 세 버튼을 돌아 처음으로
+    for _ in range(3):
+        g.menu_move(1)
+    assert g.menu_index == 0                      # 네 버튼을 돌아 처음으로
     g.menu_move(-1)
-    assert g.menu_index == 2
-    g.menu_index = 1
+    assert g.menu_index == 3
+    g.menu_index = 2
     g.menu_activate()
     assert g.state == "manual" and g.manual_page == 0
     g.manual_move(-1)
@@ -828,13 +829,39 @@ def test_game_starts_in_menu_and_menu_actions():
     g.to_menu()
     assert g.state == "menu"
     g.stage = 5
+    g.menu_index = 1
+    g.menu_activate()
+    assert g.state == "play" and g.stage == 1 and g.mode == "standard"   # 표준 모드는 항상 1단계부터
+    g.to_menu()
     g.menu_index = 0
     g.menu_activate()
-    assert g.state == "play" and g.stage == 1     # '게임 시작하기'는 항상 1단계부터
+    assert g.state == "play" and g.stage == 1 and g.mode == "quick"
     g.to_menu()
-    g.menu_index = 2
+    g.menu_index = 3
     g.menu_activate()
     assert g.quit_requested
+
+
+def test_quick_mode_levels_night_and_records():
+    import tempfile
+    from main import QUICK_LEVELS
+    p = os.path.join(tempfile.mkdtemp(), "records.json")
+    g = Game(random.Random(3), records_path=p)
+    g.mode = "quick"
+    g.restart()
+    assert g.final_stage == 6 and g.level == QUICK_LEVELS[0]
+    assert g.rec is g.records["quick"] and g.records["quick"]["attempts"] == 1 and g.records["attempts"] == 0
+    for n in range(1, 7):                         # 밤/낮은 보이는 단계 번호 기준: 홀수 낮, 짝수 밤
+        g.stage = n
+        assert g.level == QUICK_LEVELS[n - 1] and is_night(n) == (n % 2 == 0)
+    g.stage = 6
+    g.start_stage()
+    assert len(g.chasers) >= 3 and stage_keys(g.level) == 2      # 후반 기믹(열쇠 2개, 적 다수)이 6단계 안에 나온다
+    g.total_time = 70.0
+    g.record_win()
+    assert g.records["quick"]["clears"] == 1 and g.records["clears"] == 0
+    g.mode = "standard"
+    assert g.final_stage == 10 and g.level == 6
 
 
 def test_menu_and_manual_hit_testing():
